@@ -9,10 +9,10 @@ windowPlacement: center
 strings:
     productName:         On Your Own
     shortProductName:    On Your Own
-    version:             1.1
-    shortVersion:        1.1
-    versionedName:       On Your Own 1.1 (forky)
-    shortVersionedName:  On Your Own 1.1
+    version:             1.2
+    shortVersion:        1.2
+    versionedName:       On Your Own 1.2 (forky)
+    shortVersionedName:  On Your Own 1.2
     bootloaderEntryName: OnYourOwn
     productUrl:          https://github.com/bajai7457-ux/on-my-own
     supportUrl:          https://github.com/bajai7457-ux/on-my-own/issues

@@ -26,10 +26,19 @@ codium
 podman
 podman-compose
 
-# Stage 4d: Gaming (Steam + i386 libs installed via 0020 hook)
+# Stage 4d: Gaming & direct .exe -> Proton launcher (umu-launcher runtime deps)
 lutris
 gamemode
 mangohud
+apparmor-profiles
+python3-xlib
+python3-xxhash
+python3-cbor2
+python3-urllib3
+python3-truststore
+python3-filelock
+libnotify-bin
+shared-mime-info
 
 # Stage 4e: Creative work
 gimp

@@ -1,0 +1,11 @@
+[Default Applications]
+application/x-ms-dos-executable=oyo-proton-exe.desktop
+application/vnd.microsoft.portable-executable=oyo-proton-exe.desktop
+application/x-msdownload=oyo-proton-exe.desktop
+application/x-dosexec=oyo-proton-exe.desktop
+
+[Added Associations]
+application/x-ms-dos-executable=oyo-proton-exe.desktop;
+application/vnd.microsoft.portable-executable=oyo-proton-exe.desktop;
+application/x-msdownload=oyo-proton-exe.desktop;
+application/x-dosexec=oyo-proton-exe.desktop;

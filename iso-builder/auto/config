@@ -20,6 +20,6 @@ lb config noauto \
   --chroot-squashfs-compression-type xz \
   --iso-application "On Your Own" \
   --iso-publisher "On Your Own Project" \
-  --iso-volume "ON_YOUR_OWN_1_1" \
+  --iso-volume "ON_YOUR_OWN_1_2" \
   --bootappend-live "boot=live components quiet splash locales=en_US.UTF-8 keyboard-layouts=us hostname=on-your-own username=user" \
   "${@}"

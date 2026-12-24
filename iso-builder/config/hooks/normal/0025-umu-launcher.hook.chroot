@@ -1,0 +1,20 @@
+#!/bin/sh
+set -e
+
+echo "I: [On Your Own] Finalizing umu-launcher 1.4.4 and direct .exe -> Proton launcher..."
+
+chmod 0755 /usr/local/lib/umu/umu-run
+ln -sf /usr/local/lib/umu/umu-run /usr/local/bin/umu-run
+chmod 0755 /usr/local/bin/oyo-run-exe
+chmod -R a+rX /usr/local/lib/umu /etc/skel/.config/cosmic/com.system76.CosmicFiles
+
+# Update system desktop & MIME caches so COSMIC Files picks up .exe defaults immediately
+if command -v update-desktop-database >/dev/null 2>&1; then
+    update-desktop-database /usr/share/applications || true
+fi
+if command -v update-mime-database >/dev/null 2>&1; then
+    update-mime-database /usr/share/mime || true
+fi
+
+# Verify umu-run executes cleanly under system Python (all users)
+/usr/local/bin/umu-run --version

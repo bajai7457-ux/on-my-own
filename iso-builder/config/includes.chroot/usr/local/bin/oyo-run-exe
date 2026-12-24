@@ -1,0 +1,139 @@
+#!/usr/bin/env bash
+# On Your Own — Direct Windows .exe launcher using umu-launcher (Proton)
+# Runs any clicked .exe from any folder or USB drive with an isolated per-exe prefix.
+set -uo pipefail
+
+APP_NAME="On Your Own Proton Launcher"
+LOG_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/on-your-own/exe-launcher"
+PREFIX_ROOT="${XDG_DATA_HOME:-$HOME/.local/share}/oyo-exe-prefixes"
+UMU_DATA="${XDG_DATA_HOME:-$HOME/.local/share}/umu"
+COMPAT_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/Steam/compatibilitytools.d"
+
+notify() {
+    local urgency="$1"
+    local title="$2"
+    local body="$3"
+    if command -v notify-send >/dev/null 2>&1; then
+        notify-send -u "$urgency" -a "$APP_NAME" -i "on-your-own" "$title" "$body" || true
+    fi
+}
+
+# Requirement 5: Never run Windows .exe files as root.
+if [ "$(id -u)" -eq 0 ]; then
+    MSG="Refusing to run a Windows .exe as root. Log in as a normal user first."
+    echo "ERROR: $MSG" >&2
+    notify "critical" "$APP_NAME" "$MSG"
+    exit 1
+fi
+
+mkdir -p "$LOG_DIR" "$PREFIX_ROOT"
+
+if [ $# -lt 1 ] || [ -z "${1:-}" ]; then
+    MSG="No .exe file path was provided."
+    echo "ERROR: $MSG" >&2
+    notify "critical" "$APP_NAME" "$MSG"
+    exit 1
+fi
+
+# Requirement 2: Handle any folder, USB mount, or path with spaces/special chars.
+RAW_PATH="$1"
+shift || true
+
+if ! EXE_PATH="$(realpath -- "$RAW_PATH" 2>/dev/null)"; then
+    EXE_PATH="$RAW_PATH"
+fi
+
+if [ ! -f "$EXE_PATH" ]; then
+    LOG_FILE="${LOG_DIR}/missing-$(date +%Y%m%d-%H%M%S).log"
+    MSG="File not found: $EXE_PATH"
+    printf '[%s] ERROR: %s\n' "$(date -Is)" "$MSG" > "$LOG_FILE"
+    echo "ERROR: $MSG" >&2
+    notify "critical" "Failed to launch Windows program" "${MSG}\nLog: ${LOG_FILE}"
+    exit 1
+fi
+
+# Requirement 4: Run from the .exe's own folder so it can find sibling files/DLLs.
+EXE_DIR="$(dirname -- "$EXE_PATH")"
+EXE_FILE="$(basename -- "$EXE_PATH")"
+STEM="${EXE_FILE%.*}"
+
+# Build a safe, collision-resistant per-exe Proton prefix name (Requirement 3).
+SAFE_NAME="$(printf '%s' "$STEM" | tr '[:upper:]' '[:lower:]' | sed -E 's/[^a-z0-9]+/-/g; s/^-+//; s/-+$//' | cut -c1-40)"
+[ -z "$SAFE_NAME" ] && SAFE_NAME="app"
+PATH_HASH="$(printf '%s' "$EXE_PATH" | sha256sum | cut -c1-12)"
+PREFIX_DIR="${PREFIX_ROOT}/${SAFE_NAME}-${PATH_HASH}"
+mkdir -p "$PREFIX_DIR"
+
+STAMP="$(date +%Y%m%d-%H%M%S)"
+LOG_FILE="${LOG_DIR}/${SAFE_NAME}-${PATH_HASH}-${STAMP}.log"
+
+{
+    echo "=== On Your Own Proton Launcher ==="
+    echo "Timestamp : $(date -Is)"
+    echo "User      : $(id -un) (uid=$(id -u))"
+    echo "Executable: $EXE_PATH"
+    echo "WorkDir   : $EXE_DIR"
+    echo "Prefix    : $PREFIX_DIR"
+    echo "ExtraArgs : $*"
+    echo "==================================="
+} >> "$LOG_FILE"
+
+if ! cd -- "$EXE_DIR"; then
+    MSG="Cannot access folder: $EXE_DIR"
+    echo "ERROR: $MSG" >> "$LOG_FILE"
+    notify "critical" "Failed to launch $EXE_FILE" "${MSG}\nLog: ${LOG_FILE}"
+    exit 1
+fi
+
+if ! command -v umu-run >/dev/null 2>&1; then
+    MSG="umu-run is not installed or not in PATH."
+    echo "ERROR: $MSG" >> "$LOG_FILE"
+    notify "critical" "Failed to launch $EXE_FILE" "${MSG}\nLog: ${LOG_FILE}"
+    exit 1
+fi
+
+# Requirement 7: Notify user on first-run download of Steam Linux Runtime / Proton.
+FIRST_RUN=0
+if [ ! -d "$UMU_DATA" ] || [ -z "$(ls -A "$UMU_DATA" 2>/dev/null || true)" ]; then
+    FIRST_RUN=1
+elif [ ! -d "$COMPAT_DIR" ] || [ -z "$(find "$COMPAT_DIR" -maxdepth 1 -mindepth 1 2>/dev/null | head -n 1)" ]; then
+    FIRST_RUN=1
+fi
+
+if [ "$FIRST_RUN" -eq 1 ]; then
+    notify "normal" "Preparing Proton for $EXE_FILE" "Downloading Proton runtime for first-time setup. This may take a few minutes..."
+    echo "INFO: First-run runtime/Proton preparation detected." >> "$LOG_FILE"
+fi
+
+# Export isolated per-exe prefix and umu defaults (no Steam client required).
+export WINEPREFIX="$PREFIX_DIR"
+export GAMEID="${OYO_GAMEID:-0}"
+if [ -n "${OYO_PROTONPATH:-}" ]; then
+    export PROTONPATH="$OYO_PROTONPATH"
+fi
+
+# Support automated verification without downloading Proton in CI/headless tests.
+if [ "${OYO_DRY_RUN:-0}" = "1" ]; then
+    {
+        echo "DRY_RUN=1"
+        echo "PWD=$(pwd)"
+        echo "WINEPREFIX=$WINEPREFIX"
+        echo "GAMEID=$GAMEID"
+        echo "FIRST_RUN=$FIRST_RUN"
+        echo "LOG_FILE=$LOG_FILE"
+    } | tee -a "$LOG_FILE"
+    exit 0
+fi
+
+# Launch the Windows executable directly with umu-run.
+umu-run "$EXE_PATH" "$@" >> "$LOG_FILE" 2>&1
+RC=$?
+
+if [ "$RC" -ne 0 ]; then
+    echo "ERROR: umu-run exited with status $RC" >> "$LOG_FILE"
+    notify "critical" "Could not start $EXE_FILE (code $RC)" "See log for details:\n${LOG_FILE}"
+    exit "$RC"
+fi
+
+echo "INFO: Exited cleanly (status 0)." >> "$LOG_FILE"
+exit 0
