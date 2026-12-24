@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=On Your Own Welcome
+Comment=Choose extra apps, backups, firewall, and setup tools
+Exec=/usr/local/bin/on-your-own-welcome
+Icon=on-your-own
+Terminal=false
+Categories=System;Settings;

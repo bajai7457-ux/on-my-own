@@ -1,14 +1,16 @@
 #!/bin/sh
 set -e
 
-echo "I: [On Your Own] Enabling i386 multiarch and installing Steam + 32-bit Mesa/Vulkan..."
+echo "I: [On Your Own] Enabling i386 multiarch and installing Steam + 32-bit Mesa/Vulkan/GameMode/MangoHud..."
 dpkg --add-architecture i386
 apt-get update
 DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
     steam-installer \
     libglx-mesa0:i386 \
     mesa-vulkan-drivers:i386 \
-    libgl1-mesa-dri:i386
+    libgl1-mesa-dri:i386 \
+    mangohud:i386 \
+    libgamemode0:i386
 
 echo "I: [On Your Own] Adding Flathub helper (best-effort remote setup)..."
 if command -v flatpak >/dev/null 2>&1; then

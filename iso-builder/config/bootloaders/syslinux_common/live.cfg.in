@@ -6,7 +6,7 @@ label live-@FLAVOUR@
 	append @APPEND_LIVE@
 
 label live-@FLAVOUR@-failsafe
-	menu label Live system (@FLAVOUR@ fail-safe mode)
+	menu label On Your Own Live (@FLAVOUR@ fail-safe mode)
 	linux @LINUX@
 	initrd @INITRD@
 	append @APPEND_LIVE_FAILSAFE@

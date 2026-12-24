@@ -1,0 +1,21 @@
+#!/bin/sh
+set -e
+
+echo "I: [On Your Own] Configuring UFW firewall defaults and Welcome App permissions..."
+chmod +x /usr/local/bin/on-your-own-welcome || true
+chmod -R a+rX /etc/skel/.config/autostart /etc/skel/.config/gtk-3.0 /etc/skel/.config/gtk-4.0 /etc/skel/.config/cosmic || true
+
+if command -v ufw >/dev/null 2>&1; then
+    # Set safe beginner defaults (deny incoming, allow outgoing) and enable at boot.
+    ufw default deny incoming || true
+    ufw default allow outgoing || true
+    if [ -f /etc/ufw/ufw.conf ]; then
+        sed -i 's/^ENABLED=.*/ENABLED=yes/' /etc/ufw/ufw.conf
+    fi
+    systemctl enable ufw.service || true
+fi
+
+# Ensure Podman works cleanly rootless for new users
+if command -v podman >/dev/null 2>&1; then
+    systemctl enable podman.socket || true
+fi

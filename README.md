@@ -1,163 +1,101 @@
-# On Your Own Linux
+# On Your Own Linux 1.1
 
 A custom, beginner-friendly, all-round **Debian Testing (`forky`, amd64)** live & installable Linux distribution featuring the **COSMIC desktop environment**, built reproducibly with **`live-build`**.
 
-> **Safety Warning:** Always test newly built `.iso` images inside **QEMU** or **VirtualBox** first. Flashing an ISO to a USB drive or running the Calamares installer on a physical disk can **permanently erase all data** on the selected drive.
+> **Safety Warning:** Always test newly built `.iso` images inside **QEMU** or **VirtualBox** first. Flashing an ISO to a USB drive or running the Calamares installer on a physical disk will **permanently erase all data** on the selected drive.
 
 ---
 
-## Key Specs
+## What’s Included (1.1)
 
-- **Base:** Debian Testing (`forky`, 64-bit `amd64`)
-- **Build tool:** `live-build` (run natively on Debian or via the included `Dockerfile.builder`)
-- **Desktop:** COSMIC Epoch 1.12.0 + COSMIC Greeter login screen
-- **Graphics & Firmware:** Open-source Intel/AMD Mesa/Vulkan/VA-API + CPU microcode + modern Wi-Fi/GPU firmware by default; optional NVIDIA installer helper (`install-nvidia-driver`)
-- **Apps:** Firefox ESR, LibreOffice, VLC, GIMP, VSCodium, Git, Python 3 (`pip` + `venv`), Steam (`steam-installer` + `i386` Mesa/Vulkan), Flatpak (+ `enable-flathub` helper), `fastfetch`, `htop`
-- **Branding:** Custom "On Your Own" OS identity (preserved across `base-files` upgrades), logo, wallpaper, Plymouth boot splash, GRUB (UEFI) & ISOLINUX (BIOS) boot menus
-- **Installer:** Calamares (rebranded for On Your Own, patched to keep Debian `forky` sources + `contrib non-free non-free-firmware`)
-
----
-
-## COSMIC Source & Risks
-
-As of December 2026, Debian's official [COSMIC Team](https://wiki.debian.org/Teams/CosmicTeam) is still packaging COSMIC and its Rust dependencies for `forky`, so the full desktop is **not yet available from official Debian APT repositories**.
-
-This build uses the unofficial, community-maintained signed APT repository:
-- **Repo:** [`lcheylus/cosmic-debian`](https://github.com/lcheylus/cosmic-debian) (`forky main`, `amd64`)
-- **Key fingerprint:** `3D82C9D6E031C515DE419728633BAEF91160FC31`
-
-VSCodium is pulled from its official maintainer's Debian repository:
-- **Repo:** `https://download.vscodium.com/debs` (`vscodium main`, `amd64`)
-- **Key fingerprint:** `1302DE60231889FE1EBACADC54678CF75A278D9C`
-
-**Risks of unofficial repositories:**
-1. **Trust / supply-chain risk:** Packages run as root and are built outside Debian's official build infrastructure and security team.
-2. **Breakage on Testing updates:** `forky` updates shared libraries frequently; third-party rebuilds can briefly lag behind.
-3. **Delayed security fixes:** COSMIC and VSCodium security updates depend on their respective maintainers.
-4. **Future migration:** When Debian finishes packaging official COSMIC into `forky`, plan to remove the third-party repo and transition to official Debian packages.
+- **Base & Boot:** Debian Testing (`forky`, `amd64`), Linux kernel `7.3.9+deb14-amd64`, hybrid **BIOS + UEFI** boot (`xz` SquashFS under **4 GiB** for FAT32 compatibility)
+- **System Protection & Extras:** **Timeshift** (`26.11.1`), **Déjà Dup** (`50.2`), **UFW** firewall (enabled by default: deny incoming / allow outgoing) + **GUFW**, **Flatpak** (`1.18.6`) with Flathub (+ `enable-flathub` helper)
+- **Desktop & Login:** **COSMIC Epoch 1.12.0** + **COSMIC Greeter** (via unofficial [`lcheylus/cosmic-debian`](https://github.com/lcheylus/cosmic-debian)), PipeWire audio, Bluetooth
+- **Hardware & Drivers:** Open-source Intel/AMD Mesa/Vulkan/VA-API (`amd64` + `i386`), CPU microcode (`intel-microcode`, `amd64-microcode`), extra Wi-Fi/audio/GPU firmware (`firmware-sof-signed`, `firmware-brcm80211`, `firmware-intel-graphics`, `firmware-intel-sound`, `firmware-intel-misc`, `firmware-mediatek`, `firmware-libertas`, `firmware-zd1211`, `firmware-nvidia-graphics`, `firmware-cirrus`), plus optional **NVIDIA** helper (`install-nvidia-driver`)
+- **Daily Apps:** **Firefox ESR**, **LibreOffice**, **VLC**, **Papers** (PDF viewer — replaces removed `evince` in `forky`), **COSMIC Viewer**, **File Roller** (+ `zip`, `unzip`, `p7zip-full`, `unrar-free`)
+- **Programming:** **Git**, **Python 3.14** (`pip` + `venv`), **`build-essential`**, **VSCodium**, **Podman** + `podman-compose`
+- **Gaming:** **Steam** (`steam-installer` + `i386` Mesa/Vulkan), **Lutris**, **GameMode** (`amd64` + `i386`), **MangoHud** (`amd64` + `i386` + `mangohudctl`)
+- **Creative Suite:** **GIMP**, **Inkscape**, **Kdenlive**, **OBS Studio**, **Audacity**
+- **Branding & Welcome App:** Custom **On Your Own** identity (persisted across `base-files` upgrades), logo, **3 curated wallpapers** (`aurora-night.jpg`, `dawn-ridge.jpg`, `ocean-contours.jpg`), COSMIC Dark + cyan accent & GTK3/4 dark theme, Plymouth boot splash, branded BIOS & UEFI menus (normal + fail-safe), and a **GTK3 Welcome App** (`on-your-own-welcome`) that lets users choose extra apps/drivers to install
+- **Installer:** **Calamares `3.4.3`** (`calamares-settings-debian 14.0.2`, patched for `forky` instead of hardcoded `trixie`)
 
 ---
 
-## Repository Layout (By Stage)
+## COSMIC & Third-Party Source Risks
 
-```text
-Dockerfile.builder                                 # Debian Testing container with live-build 1:20250814+
-iso-builder/
-├── auto/config                                    # Stage 1: Core live-build settings (forky, amd64, hybrid ISO)
-├── keys/                                          # Verified APT signing keys for COSMIC & VSCodium
-├── branding-assets/                               # Source artwork (logo, wallpaper, boot splashes)
-└── config/
-    ├── archives/                                  # Stages 2 & 4: Build-time APT repos & keys
-    ├── package-lists/
-    │   ├── base.list.chroot                       # Stage 1: live-boot, live-config, NetworkManager, sudo
-    │   ├── cosmic.list.chroot                     # Stage 2: COSMIC DE, Greeter, PipeWire, Bluetooth, fonts
-    │   ├── drivers.list.chroot                    # Stage 3: Intel/AMD Mesa, Vulkan, firmware, microcode
-    │   ├── apps.list.chroot                       # Stage 4: Firefox ESR, LibreOffice, VLC, GIMP, VSCodium, etc.
-    │   └── installer.list.chroot                  # Stage 6: Calamares + calamares-settings-debian
-    ├── hooks/normal/
-    │   ├── 0020-steam-and-flatpak.hook.chroot     # Stage 4: i386 multiarch, Steam, Flathub helper
-    │   ├── 0030-branding.hook.chroot              # Stage 5: OS identity, Plymouth theme, COSMIC Greeter
-    │   ├── 0040-calamares-fixups.hook.chroot      # Stage 6: Fix hardcoded trixie repo & brand launcher
-    │   └── 0050-final-sources.hook.chroot         # Scoped deb822 *.sources for live & installed OS
-    ├── bootloaders/                               # Stage 5: Branded GRUB (UEFI) & ISOLINUX (BIOS) themes
-    └── includes.chroot/                           # Files copied directly into the live/installed OS
-        ├── etc/apt/apt.conf.d/99-on-your-own-branding
-        ├── etc/calamares/                         # Branded Calamares settings & QML slideshow
-        ├── etc/skel/.config/cosmic/               # Default wallpaper for new users
-        ├── usr/local/bin/install-nvidia-driver    # Optional NVIDIA driver setup helper
-        ├── usr/local/sbin/oyo-apply-branding      # Reapplies /etc/os-release after base-files upgrades
-        └── usr/share/plymouth/themes/on-your-own/ # Custom Plymouth boot splash
-```
+As of December 2026, Debian's official [COSMIC Team](https://wiki.debian.org/Teams/CosmicTeam) is still packaging COSMIC for `forky`, so the full desktop uses an **unofficial signed APT repository**:
+- **COSMIC:** [`lcheylus/cosmic-debian`](https://github.com/lcheylus/cosmic-debian) (`forky main`, `amd64`) — key `3D82C9D6E031C515DE419728633BAEF91160FC31`
+- **VSCodium:** `https://download.vscodium.com/debs` (`vscodium main`, `amd64`) — key `1302DE60231889FE1EBACADC54678CF75A278D9C`
 
-*(Note: `base-files.zip` in the repo root is an earlier standalone experiment and is left untouched.)*
+Risks: third-party supply-chain trust, possible breakage during `forky` library transitions, delayed security fixes compared to official Debian repos, and future migration when official COSMIC lands in Debian.
 
 ---
 
-## How to Rebuild
+## Cloud Build & Simulation (GitHub Actions)
 
-### Option A: Using Docker (works on Ubuntu, Fedora, Debian, etc.)
+This repository includes [`.github/workflows/build-and-simulate.yml`](.github/workflows/build-and-simulate.yml), which builds **On Your Own 1.1** in Docker, checks integrity and the 4 GiB SquashFS limit, runs a **QEMU UEFI boot simulation** (with KVM when available on GitHub runners), records an `.mp4` video, and uploads the video + SHA-256 + build log as workflow artifacts.
 
+Trigger it anytime from **GitHub → Actions → Build & Simulate On Your Own ISO → Run workflow**.
+
+---
+
+## Local Rebuild
+
+### Docker
 ```bash
 docker build -t oyo-builder:forky -f Dockerfile.builder .
 docker run --rm --privileged \
   -v "$(pwd)/iso-builder:/work" \
   oyo-builder:forky \
-  sh -c 'lb clean && lb config && lb build 2>&1 | tee build-full.log'
+  sh -c 'lb clean && lb config && lb build 2>&1 | tee build-1.1.log'
 ```
 
-### Option B: Natively inside a Debian VM
-
+### Debian VM
 ```bash
-sudo apt update
-sudo apt install -y live-build curl gnupg ca-certificates
+sudo apt update && sudo apt install -y live-build curl gnupg ca-certificates
 cd iso-builder
 lb config
-sudo lb build 2>&1 | tee build-full.log
+sudo lb build 2>&1 | tee build-1.1.log
 ```
-
-The output ISO is written to `iso-builder/live-image-amd64.hybrid.iso`.
-*(Live session credentials: username `user`, password `live`.)*
 
 ---
 
 ## Testing the ISO
 
-### QEMU (BIOS)
 ```bash
-qemu-system-x86_64 -enable-kvm -m 4096 -smp 4 -cdrom iso-builder/live-image-amd64.hybrid.iso -boot d
-```
-*(Omit `-enable-kvm` if running inside a VM without nested virtualization.)*
+# BIOS
+qemu-system-x86_64 -enable-kvm -m 4096 -smp 4 -vga virtio \
+  -cdrom iso-builder/out/on-your-own-1.1-amd64.iso -boot d
 
-### QEMU (UEFI)
-```bash
-qemu-system-x86_64 -enable-kvm -m 4096 -smp 4 \
+# UEFI
+qemu-system-x86_64 -enable-kvm -m 4096 -smp 4 -vga virtio \
   -bios /usr/share/ovmf/OVMF.fd \
-  -cdrom iso-builder/live-image-amd64.hybrid.iso -boot d
+  -cdrom iso-builder/out/on-your-own-1.1-amd64.iso -boot d
 ```
-
-### VirtualBox
-Create a **Debian (64-bit)** VM with **4+ GB RAM**, **2–4 CPUs**, **EFI optional**, and a **30–60 GB virtual disk** (for testing Calamares). Attach `live-image-amd64.hybrid.iso` as the optical drive and start.
+*(Omit `-enable-kvm` inside a VM without nested virtualization. Live credentials: `user` / `live`.)*
 
 ---
 
-## Optional NVIDIA Driver Setup
+## Verified Build Output (1.1 — Dec 24, 2026)
 
-Intel and AMD GPUs work out of the box with open-source Mesa/Vulkan drivers. If your PC has an NVIDIA GPU, open **Install NVIDIA Driver (Optional)** from the application menu or run:
-
-```bash
-install-nvidia-driver
-```
+- **ISO:** `iso-builder/out/on-your-own-1.1-amd64.iso` (**`3.8 GB`** / `3,981,279,232` bytes)
+- **SquashFS (`xz`):** **`3.5 GB`** / `3,740,237,824` bytes (**under 4 GiB FAT32 limit**)
+- **Initramfs (`xz`):** **`199 MB`** (full hardware compatibility kept)
+- **SHA-256:** `248f8eff0e1535c7ac9484495827a6df538215146417764387eeb63a1206df78`
+- **Packages:** `2,192` packages installed; `/etc/apt/sources.list.d/` inside SquashFS contains **only** clean deb822 `cosmic-debian.sources` and `vscodium.sources`
+- **Boot menus:** Both normal and fail-safe BIOS & UEFI entries branded as **`On Your Own Live (amd64)`**
+- **Boot simulation video:** `iso-builder/out/on-your-own-1.1-boot-simulation.mp4`
 
 ---
 
 ## Updates & Security Fixes
 
-Because **On Your Own** is based on **Debian Testing (`forky`)**:
-- **Debian Testing does not receive timely Debian Security Team updates** until it enters release freeze. Fixes normally enter `unstable` (`sid`) first and migrate into `forky` after testing delays.
-- Keep your system updated regularly:
+- **Debian Testing (`forky`)** does not receive timely Debian Security Team updates until release freeze.
+- Update regularly with:
   ```bash
   sudo apt update && sudo apt upgrade
   flatpak update
   ```
-- **Flatpak** (`sudo enable-flathub` if not yet enabled during build) updates apps independently of Debian.
-- **Persistent branding:** `/etc/apt/apt.conf.d/99-on-your-own-branding` automatically re-runs `/usr/local/sbin/oyo-apply-branding` after Debian updates `base-files`, so `/etc/os-release` stays **On Your Own**.
-- Once `forky` becomes **Debian 14 Stable**, add `forky-security` and `forky-updates` to `/etc/apt/sources.list` for full Debian Security Team support.
-- Periodically rebuild the ISO with `lb build` so fresh installs start up to date.
-
----
-
-## Verified Build Output (Dec 24, 2026)
-
-- **File:** `iso-builder/out/on-your-own-1.0-amd64.iso` (`2.8 GB`, hybrid BIOS + UEFI)
-- **SHA-256:** `060785565b1b46a34de4752170c03dac8824f024f037e3afeae144ba9e63dc2a`
-- **Kernel:** `linux-image-amd64 7.3.9-1` (`7.3.9+deb14-amd64`)
-- **Stage 1 baseline ISO:** `iso-builder/out/stage1-base.iso` (`421 MB`)
-
-### Known Minor Notes
-- **Duplicate APT source warning:** `live-build` leaves temporary `cosmic-debian.list` and `vscodium.list` copies alongside our scoped deb822 `cosmic-debian.sources` and `vscodium.sources` files in `/etc/apt/sources.list.d/`. This is harmless and only prints a `configured multiple times` warning on `apt update`. To silence it on a live/installed system:
-  ```bash
-  sudo rm -f /etc/apt/sources.list.d/cosmic-debian.list /etc/apt/sources.list.d/vscodium.list
-  ```
-- **UEFI GRUB menu entry label:** The header and splash image show **On Your Own Live**, while the default menu item label still reads `Live system (amd64)` (BIOS ISOLINUX shows `On Your Own Live (amd64)`).
-- **Recommended interactive verification:** This build was tested in headless QEMU software emulation (no `/dev/kvm` in the build VM), which verified the BIOS/UEFI boot menus, custom Plymouth splash, SquashFS mount, and `systemd` handoff. Before daily use, test interactive COSMIC Greeter login (`user` / `live`), Wayland graphics, audio, Steam bootstrap, and a full Calamares install on a **virtual** disk in VirtualBox or QEMU with KVM on your own PC.
-
+- **Branding** persists across `base-files` updates via `/etc/apt/apt.conf.d/99-on-your-own-branding` -> `/usr/local/sbin/oyo-apply-branding`.
+- **Optional NVIDIA:** Run `install-nvidia-driver` or select it inside **On Your Own Welcome**.
+- Once `forky` becomes Debian 14 Stable, add `forky-security` and `forky-updates` to `/etc/apt/sources.list`.

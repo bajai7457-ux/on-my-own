@@ -1,0 +1,9 @@
+#!/bin/sh
+set -e
+
+echo "I: [On Your Own] Branding all UEFI GRUB menu entries..."
+for cfg in binary/boot/grub/grub.cfg boot/grub/grub.cfg; do
+    if [ -f "$cfg" ]; then
+        sed -i 's/Live system (amd64/On Your Own Live (amd64/g' "$cfg"
+    fi
+done

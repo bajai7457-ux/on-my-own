@@ -3,10 +3,24 @@ firmware-linux
 firmware-linux-free
 firmware-linux-nonfree
 firmware-amd-graphics
+firmware-intel-graphics
+firmware-intel-sound
+firmware-intel-misc
+firmware-nvidia-graphics
 firmware-misc-nonfree
+firmware-sof-signed
+firmware-cirrus
+
+# Extended Wi-Fi & Bluetooth firmware
 firmware-iwlwifi
 firmware-realtek
 firmware-atheros
+firmware-mediatek
+firmware-brcm80211
+firmware-libertas
+firmware-zd1211
+
+# CPU microcode
 intel-microcode
 amd64-microcode
 

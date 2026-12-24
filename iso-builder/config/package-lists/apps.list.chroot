@@ -1,22 +1,51 @@
-# Stage 4: Everyday, programming, gaming, and media apps
+# Stage 4a: System protection, backups, firewall & Flatpak
+timeshift
+deja-dup
+ufw
+gufw
+flatpak
+
+# Stage 4b: Daily apps (browser, office, media, PDF, archive)
 firefox-esr
 libreoffice
 vlc
-gimp
-codium
+papers
+file-roller
+zip
+unzip
+p7zip-full
+unrar-free
+
+# Stage 4c: Programming
 git
 python3
 python3-pip
 python3-venv
-flatpak
+build-essential
+codium
+podman
+podman-compose
 
-# Helpful system utilities & installer/boot screen prerequisites
+# Stage 4d: Gaming (Steam + i386 libs installed via 0020 hook)
+lutris
+gamemode
+mangohud
+
+# Stage 4e: Creative work
+gimp
+inkscape
+kdenlive
+obs-studio
+audacity
+
+# Welcome App & system utilities
+python3-gi
+python3-gi-cairo
+gir1.2-gtk-3.0
 x11-xserver-utils
 plymouth
 plymouth-themes
 fastfetch
 htop
 wget
-unzip
-p7zip-full
 xdg-desktop-portal
