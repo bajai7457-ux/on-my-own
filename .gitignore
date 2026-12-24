@@ -28,3 +28,5 @@ iso-builder/out/
 *.iso
 *.qcow2
 *.log
+__pycache__/
+*.pyc
