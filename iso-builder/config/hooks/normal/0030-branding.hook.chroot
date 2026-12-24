@@ -1,0 +1,28 @@
+#!/bin/sh
+set -e
+
+echo "I: [On Your Own] Applying OS branding, permissions, icons, and Plymouth theme..."
+chmod +x /usr/local/bin/install-nvidia-driver || true
+chmod +x /usr/local/sbin/oyo-apply-branding || true
+
+/usr/local/sbin/oyo-apply-branding
+
+if command -v gtk-update-icon-cache >/dev/null 2>&1; then
+    gtk-update-icon-cache -f /usr/share/icons/hicolor || true
+fi
+
+if command -v plymouth-set-default-theme >/dev/null 2>&1 && [ -f /usr/share/plymouth/themes/on-your-own/on-your-own.plymouth ]; then
+    plymouth-set-default-theme -R on-your-own || \
+        plymouth-set-default-theme on-your-own || true
+fi
+
+# Ensure COSMIC Greeter is enabled as default display manager
+if [ -f /usr/lib/systemd/system/cosmic-greeter.service ]; then
+    systemctl enable cosmic-greeter.service || true
+    ln -sf /usr/lib/systemd/system/cosmic-greeter.service /etc/systemd/system/display-manager.service || true
+fi
+systemctl set-default graphical.target || true
+
+# Apply wallpaper default to existing /etc/skel user profiles and make it readable
+chmod -R a+rX /usr/share/backgrounds/on-your-own || true
+chmod -R a+rX /etc/skel/.config/cosmic || true

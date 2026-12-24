@@ -1,0 +1,25 @@
+# Stage 2: COSMIC Desktop Environment (from lcheylus/cosmic-debian unofficial repo)
+cosmic-session
+cosmic-greeter
+cosmic-term
+cosmic-files
+cosmic-edit
+cosmic-store
+cosmic-monitor
+cosmic-viewer
+cosmic-wallpapers
+
+# Audio, Bluetooth & Desktop integration
+pipewire
+pipewire-pulse
+pipewire-alsa
+wireplumber
+bluez
+xdg-user-dirs
+xdg-utils
+fonts-noto-core
+fonts-noto-color-emoji
+fonts-liberation2
+fonts-dejavu-core
+desktop-file-utils
+dbus-x11

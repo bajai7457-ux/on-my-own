@@ -1,0 +1,22 @@
+# Stage 4: Everyday, programming, gaming, and media apps
+firefox-esr
+libreoffice
+vlc
+gimp
+codium
+git
+python3
+python3-pip
+python3-venv
+flatpak
+
+# Helpful system utilities & installer/boot screen prerequisites
+x11-xserver-utils
+plymouth
+plymouth-themes
+fastfetch
+htop
+wget
+unzip
+p7zip-full
+xdg-desktop-portal

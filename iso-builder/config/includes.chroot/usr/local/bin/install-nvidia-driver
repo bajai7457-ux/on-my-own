@@ -1,0 +1,33 @@
+#!/bin/sh
+set -e
+
+echo "========================================"
+echo "  On Your Own — Optional NVIDIA Setup"
+echo "========================================"
+echo ""
+echo "By default, On Your Own uses open-source Intel/AMD drivers."
+echo "Checking for an NVIDIA GPU..."
+echo ""
+
+if command -v nvidia-detect >/dev/null 2>&1; then
+    nvidia-detect || true
+fi
+
+echo ""
+echo "WARNING: Installing proprietary NVIDIA drivers requires an internet"
+echo "connection and, if UEFI Secure Boot is enabled, you may be prompted"
+echo "to enroll a MOK key after rebooting."
+echo ""
+printf "Continue and install nvidia-driver + firmware? [y/N]: "
+read -r ans
+case "$ans" in
+    y|Y|yes|YES)
+        sudo apt-get update
+        sudo apt-get install -y nvidia-driver firmware-misc-nonfree linux-headers-amd64
+        echo ""
+        echo "Done! Please reboot your PC to activate the NVIDIA driver."
+        ;;
+    *)
+        echo "Cancelled. No changes were made."
+        ;;
+esac

@@ -1,0 +1,25 @@
+#!/bin/sh
+set -e
+
+lb config noauto \
+  --mode debian \
+  --distribution forky \
+  --architectures amd64 \
+  --archive-areas "main contrib non-free non-free-firmware" \
+  --binary-images iso-hybrid \
+  --bootloaders "grub-efi,syslinux" \
+  --linux-flavours amd64 \
+  --debian-installer false \
+  --debootstrap-options "--include=ca-certificates,openssl" \
+  --firmware-chroot false \
+  --firmware-binary false \
+  --security false \
+  --updates false \
+  --memtest none \
+  --win32-loader false \
+  --chroot-squashfs-compression-type zstd \
+  --iso-application "On Your Own" \
+  --iso-publisher "On Your Own Project" \
+  --iso-volume "ON_YOUR_OWN" \
+  --bootappend-live "boot=live components quiet splash locales=en_US.UTF-8 keyboard-layouts=us hostname=on-your-own username=user" \
+  "${@}"

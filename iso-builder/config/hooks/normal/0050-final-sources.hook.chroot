@@ -1,0 +1,32 @@
+#!/bin/sh
+set -e
+
+echo "I: [On Your Own] Writing scoped deb822 third-party APT sources for live and installed system..."
+mkdir -p /etc/apt/sources.list.d
+
+# live-build removes its own temporary *.list copies during binary prep;
+# we write scoped deb822 *.sources files for the live and installed OS.
+
+cat <<'EOF' > /etc/apt/sources.list.d/cosmic-debian.sources
+Types: deb
+URIs: https://lcheylus.github.io/cosmic-debian/
+Suites: forky
+Components: main
+Architectures: amd64
+Signed-By: /etc/apt/keyrings/cosmic-debian-keyring.asc
+EOF
+
+cat <<'EOF' > /etc/apt/sources.list.d/vscodium.sources
+Types: deb
+URIs: https://download.vscodium.com/debs
+Suites: vscodium
+Components: main
+Architectures: amd64
+Signed-By: /etc/apt/keyrings/vscodium-archive-keyring.gpg
+EOF
+
+# Also write a clean /etc/apt/sources.list warning note about Debian Testing security model
+cat <<'EOF' > /etc/apt/sources.list
+# On Your Own — Debian Testing (forky) package sources
+deb http://deb.debian.org/debian forky main contrib non-free non-free-firmware
+EOF

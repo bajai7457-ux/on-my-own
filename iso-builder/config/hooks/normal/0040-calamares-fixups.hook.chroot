@@ -1,0 +1,55 @@
+#!/bin/sh
+set -e
+
+echo "I: [On Your Own] Customizing Calamares for Debian Testing (forky)..."
+
+# Replace Debian's hardcoded "trixie" sources-final script so installed PCs stay on forky
+# with main contrib non-free non-free-firmware and preserve third-party repos in sources.list.d/
+if [ -f /usr/share/calamares/helpers/calamares-sources-final ]; then
+    cat <<'EOF' > /usr/share/calamares/helpers/calamares-sources-final
+#!/bin/sh
+CHROOT=$(mount | grep proc | grep calamares | awk '{print $3}' | sed -e "s#/proc##g" | head -n 1)
+if [ -z "$CHROOT" ]; then
+    echo "calamares-sources-final: could not detect target chroot" >&2
+    exit 0
+fi
+
+cat <<'SOURCES' > "$CHROOT/etc/apt/sources.list"
+# On Your Own — Debian Testing (forky) package sources
+# Note: Debian Testing does not receive dedicated Debian Security Team updates until freeze.
+# Once forky becomes Debian 14 Stable, switch these entries to include forky-security and forky-updates.
+deb http://deb.debian.org/debian forky main contrib non-free non-free-firmware
+SOURCES
+
+exit 0
+EOF
+    chmod +x /usr/share/calamares/helpers/calamares-sources-final
+fi
+
+# Customize the installer launcher name & icon
+if [ -f /usr/share/applications/calamares-install-debian.desktop ]; then
+    cat <<'EOF' > /usr/share/applications/calamares-install-debian.desktop
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=Install On Your Own
+GenericName=On Your Own Installer
+Exec=calamares-install-debian
+Comment=Install On Your Own Linux to your computer
+Keywords=calamares;system;install;on-your-own;installer
+Icon=on-your-own-logo
+Terminal=false
+Categories=Qt;System;
+StartupWMClass=calamares
+StartupNotify=True
+EOF
+fi
+
+# Fix upstream stray colon bug in add-calamares-desktop-icon if present
+if [ -f /usr/bin/add-calamares-desktop-icon ]; then
+    sed -i "s/awk '{print \$3}'): do/awk '{print \$3}'); do/" /usr/bin/add-calamares-desktop-icon
+    sed -i 's/Install Debian/Install On Your Own/g' /usr/bin/add-calamares-desktop-icon
+fi
+
+# Ensure Calamares brand icon & logo exist and are world-readable
+chmod -R a+rX /etc/calamares/branding/on-your-own || true

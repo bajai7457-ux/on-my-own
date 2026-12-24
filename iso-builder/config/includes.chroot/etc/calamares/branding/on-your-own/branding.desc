@@ -1,0 +1,39 @@
+---
+componentName:   on-your-own
+welcomeStyleCalamares: true
+welcomeExpandingLogo: true
+windowExpanding: normal
+windowSize: 840px,600px
+windowPlacement: center
+
+strings:
+    productName:         On Your Own
+    shortProductName:    On Your Own
+    version:             1.0
+    shortVersion:        1.0
+    versionedName:       On Your Own 1.0 (forky)
+    shortVersionedName:  On Your Own 1.0
+    bootloaderEntryName: OnYourOwn
+    productUrl:          https://github.com/bajai7457-ux/on-my-own
+    supportUrl:          https://github.com/bajai7457-ux/on-my-own/issues
+    knownIssuesUrl:      https://github.com/bajai7457-ux/on-my-own/issues
+    releaseNotesUrl:     https://github.com/bajai7457-ux/on-my-own
+    donateUrl:           https://github.com/bajai7457-ux/on-my-own
+
+sidebar: widget
+navigation: widget
+
+images:
+    productLogo:         "logo.png"
+    productIcon:         "logo.png"
+    productWelcome:      "welcome.png"
+
+slideshow:               "show.qml"
+
+style:
+   SidebarBackground:        "#0d1321"
+   SidebarText:              "#dbeafe"
+   SidebarTextCurrent:       "#ffffff"
+   SidebarBackgroundCurrent: "#1b3358"
+
+slideshowAPI: 2

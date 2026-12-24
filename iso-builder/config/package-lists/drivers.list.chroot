@@ -1,0 +1,25 @@
+# Stage 3: Modern Intel/AMD hardware firmware, CPU microcode, and open graphics drivers
+firmware-linux
+firmware-linux-free
+firmware-linux-nonfree
+firmware-amd-graphics
+firmware-misc-nonfree
+firmware-iwlwifi
+firmware-realtek
+firmware-atheros
+intel-microcode
+amd64-microcode
+
+# Mesa / Vulkan / VA-API (Intel & AMD default stack)
+mesa-vulkan-drivers
+mesa-va-drivers
+mesa-vdpau-drivers
+libgl1-mesa-dri
+libglx-mesa0
+intel-media-va-driver
+libva2
+vulkan-tools
+mesa-utils
+
+# Helper to detect NVIDIA GPUs (proprietary driver stays optional)
+nvidia-detect

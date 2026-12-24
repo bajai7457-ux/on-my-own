@@ -1,0 +1,8 @@
+[Plymouth Theme]
+Name=On Your Own
+Description=On Your Own minimalist midnight-navy boot splash
+ModuleName=script
+
+[script]
+ImageDir=/usr/share/plymouth/themes/on-your-own
+ScriptFile=/usr/share/plymouth/themes/on-your-own/on-your-own.script

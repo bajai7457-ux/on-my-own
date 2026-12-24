@@ -1,0 +1,11 @@
+live-boot
+live-config
+live-config-systemd
+network-manager
+sudo
+locales
+console-setup
+keyboard-configuration
+curl
+ca-certificates
+gnupg

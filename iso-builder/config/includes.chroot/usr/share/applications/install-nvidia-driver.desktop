@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=Install NVIDIA Driver (Optional)
+Comment=Detect and install proprietary NVIDIA graphics drivers
+Exec=install-nvidia-driver
+Icon=on-your-own
+Terminal=true
+Categories=System;Settings;
