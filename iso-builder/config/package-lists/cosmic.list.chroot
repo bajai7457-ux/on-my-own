@@ -24,5 +24,3 @@ fonts-dejavu-core
 desktop-file-utils
 dbus-x11
 papirus-icon-theme
-upower
-power-profiles-daemon

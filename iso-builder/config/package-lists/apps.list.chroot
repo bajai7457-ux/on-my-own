@@ -5,8 +5,7 @@ ufw
 gufw
 flatpak
 
-# Stage 4b: Daily apps (browser, office, media, PDF, archive)
-firefox-esr
+# Stage 4b: Daily apps (office, media, PDF, archive; Brave is installed via 0028-brave-browser.hook.chroot)
 libreoffice
 libreoffice-gtk3
 vlc

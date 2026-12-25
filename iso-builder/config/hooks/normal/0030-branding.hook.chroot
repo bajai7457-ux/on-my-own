@@ -25,10 +25,11 @@ systemctl set-default graphical.target || true
 
 # Apply wallpaper default to existing /etc/skel user profiles and make it readable
 chmod -R a+rX /usr/share/backgrounds/on-your-own || true
-chmod -R a+rX /etc/skel/.config/cosmic || true
+chmod -R a+rX /etc/skel/.config/cosmic /etc/skel/.local || true
 chmod +x /usr/local/bin/oyo-vlc-launch || true
 chmod +x /usr/local/bin/oyo-manage-desktop || true
 chmod +x /usr/local/sbin/oyo-sync-greeter-bg || true
+chmod +x /usr/lib/systemd/user-environment-generators/60-oyo-virtio-wgpu || true
 
 # Pre-seed COSMIC Greeter login-background cache (cosmic-greeter reads /var/cache/systemd/home/<user>/login-background;
 # see pop-os/cosmic-greeter#595).

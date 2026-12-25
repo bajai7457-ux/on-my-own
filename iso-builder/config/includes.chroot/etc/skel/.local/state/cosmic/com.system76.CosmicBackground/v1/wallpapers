@@ -1,0 +1,10 @@
+[
+    ("Virtual-1", Path("/usr/share/backgrounds/on-your-own/wallpaper.jpg")),
+    ("eDP-1", Path("/usr/share/backgrounds/on-your-own/wallpaper.jpg")),
+    ("eDP-2", Path("/usr/share/backgrounds/on-your-own/wallpaper.jpg")),
+    ("HDMI-A-1", Path("/usr/share/backgrounds/on-your-own/wallpaper.jpg")),
+    ("HDMI-1", Path("/usr/share/backgrounds/on-your-own/wallpaper.jpg")),
+    ("DP-1", Path("/usr/share/backgrounds/on-your-own/wallpaper.jpg")),
+    ("DP-2", Path("/usr/share/backgrounds/on-your-own/wallpaper.jpg")),
+    ("LVDS-1", Path("/usr/share/backgrounds/on-your-own/wallpaper.jpg")),
+]

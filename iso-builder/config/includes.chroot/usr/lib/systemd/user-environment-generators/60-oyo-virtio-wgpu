@@ -1,0 +1,10 @@
+#!/bin/sh
+# Systemd user environment generator: emit WGPU_BACKEND=gl ONLY on virtualized virtio-pci GPUs
+# so cosmic-comp / cosmic-panel avoid Vulkan bottom-dock pixel-strip artifacts under QEMU/KVM.
+# Real Intel, AMD, and NVIDIA GPUs stay on native Vulkan wgpu untouched.
+if [ -e /sys/class/drm/card0/device/driver ]; then
+    drv="$(basename "$(readlink -f /sys/class/drm/card0/device/driver)" 2>/dev/null || true)"
+    if [ "$drv" = "virtio-pci" ]; then
+        echo "WGPU_BACKEND=gl"
+    fi
+fi
