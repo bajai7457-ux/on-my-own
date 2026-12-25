@@ -27,14 +27,13 @@ jobs:
             sudo chmod 666 /dev/kvm
           else
             echo "KVM=unavailable" >> "$GITHUB_ENV"
-            echo "::warning::KVM unavailable — software emulation will be slower"
           fi
 
       - name: Install QEMU, OVMF, Xvfb, openbox, ffmpeg, ImageMagick, mingw-w64 & fonts
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq qemu-system-x86 ovmf xvfb openbox ffmpeg imagemagick \
-            mingw-w64 fonts-dejavu-core xdotool
+            mingw-w64 fonts-dejavu-core
 
       - name: Download & recombine ISO from GitHub Release
         env:
@@ -49,11 +48,10 @@ jobs:
           cat /tmp/demo/dl/${ISO_NAME}.part-* > "/tmp/demo/${ISO_NAME}"
           (cd /tmp/demo && cp "$SHA_FILE" . && sha256sum -c "$(basename "$SHA_FILE")")
           rm -rf /tmp/demo/dl
-          ls -lh "/tmp/demo/${ISO_NAME}"
 
-      - name: Build safe test .exe, sample media, sample document & empty 25 GB virtual disk
+      - name: Build safe test .exe, media, helper scripts & empty 25 GB virtual disk
         run: |
-          # 1. Safe, source-transparent 64-bit Windows GUI test executable
+          # 1. Safe source-transparent 64-bit Windows GUI test executable
           cat <<'CEOF' > /tmp/demo/assets/hello_oyo.c
           #include <windows.h>
           #include <stdio.h>
@@ -70,9 +68,8 @@ jobs:
           }
           CEOF
           x86_64-w64-mingw32-gcc -O2 /tmp/demo/assets/hello_oyo.c -o /tmp/demo/assets/hello_oyo.exe
-          file /tmp/demo/assets/hello_oyo.exe
 
-          # 2. Sample video clip for VLC media player (8s real H.264 test clip)
+          # 2. Sample video clip for VLC media player (8s real H.264 clip)
           ffmpeg -y -loglevel error \
             -f lavfi -i "testsrc2=duration=8:size=1280x720:rate=30" \
             -f lavfi -i "sine=frequency=440:duration=8" \
@@ -87,22 +84,82 @@ jobs:
           LibreOffice Writer opened this sample document directly from ~/Documents.
           TEOF
 
-          # 4. Pack assets into tiny ext4 image (mounted read-only as /dev/vda inside VM)
+          # 4. Small real helper script for Section 6 customization (avoids slow sendkey typing)
+          cat <<'HEOF' > /tmp/demo/assets/s6_custom.sh
+          #!/bin/sh
+          BG="$HOME/.config/cosmic/com.system76.CosmicBackground/v1/all"
+          MODE="$HOME/.config/cosmic/com.system76.CosmicTheme.Mode/v1/is_dark"
+          ACC="$HOME/.config/cosmic/com.system76.CosmicTheme.Dark.Builder/v1/accent"
+          DOCK="$HOME/.config/cosmic/com.system76.CosmicPanel.Dock/v1"
+          PANEL="$HOME/.config/cosmic/com.system76.CosmicPanel.Panel/v1"
+          mkdir -p "$DOCK" "$PANEL" "$(dirname "$ACC")" "$(dirname "$MODE")"
+
+          echo "[6] Wallpaper -> dawn-ridge.jpg"
+          sed -i 's|wallpaper.jpg|dawn-ridge.jpg|' "$BG"
+          sleep 4
+          echo "[6] Wallpaper -> ocean-contours.jpg"
+          sed -i 's|dawn-ridge.jpg|ocean-contours.jpg|' "$BG"
+          sleep 4
+          echo "[6] Wallpaper -> wallpaper.jpg"
+          sed -i 's|ocean-contours.jpg|wallpaper.jpg|' "$BG"
+          sleep 2
+
+          pkill cosmic-settings || true
+          cosmic-settings appearance >/dev/null 2>&1 &
+          sleep 3
+          echo "[6] Theme -> Light Mode"
+          echo false > "$MODE"
+          sleep 5
+          echo "[6] Theme -> Dark Mode"
+          echo true > "$MODE"
+          sleep 3
+          echo "[6] Accent -> Purple"
+          printf 'Some((\n    red: 0.68,\n    green: 0.42,\n    blue: 0.98,\n))\n' > "$ACC"
+          sleep 4
+          echo "[6] Accent -> Cyan (default)"
+          printf 'Some((\n    red: 0.22,\n    green: 0.74,\n    blue: 0.97,\n))\n' > "$ACC"
+          sleep 3
+
+          pkill cosmic-settings || true
+          cosmic-settings dock >/dev/null 2>&1 &
+          sleep 2
+          echo "[6] Dock -> Left"
+          echo Left > "$DOCK/anchor"
+          sleep 4
+          echo "[6] Dock -> Bottom"
+          echo Bottom > "$DOCK/anchor"
+          sleep 2
+
+          pkill cosmic-settings || true
+          cosmic-settings panel >/dev/null 2>&1 &
+          sleep 2
+          echo "[6] Panel size -> L"
+          echo L > "$PANEL/size"
+          sleep 3
+          echo "[6] Panel size -> XS"
+          echo XS > "$PANEL/size"
+          sleep 2
+          pkill cosmic-settings || true
+          echo "[6] S6_DONE"
+          HEOF
+          chmod 0755 /tmp/demo/assets/s6_custom.sh
+
+          # 5. Pack assets into tiny read-only ext4 disk (/dev/vda)
           truncate -s 32M /tmp/demo/assets.img
           mkfs.ext4 -q -F -L oyodemo /tmp/demo/assets.img
           mkdir -p /tmp/demo/mnt
           sudo mount -o loop /tmp/demo/assets.img /tmp/demo/mnt
-          sudo cp /tmp/demo/assets/hello_oyo.exe /tmp/demo/assets/sample.mp4 /tmp/demo/assets/demo-doc.txt /tmp/demo/mnt/
+          sudo cp /tmp/demo/assets/hello_oyo.exe /tmp/demo/assets/sample.mp4 /tmp/demo/assets/demo-doc.txt /tmp/demo/assets/s6_custom.sh /tmp/demo/mnt/
+          sudo chmod 0755 /tmp/demo/mnt/s6_custom.sh
           sudo umount /tmp/demo/mnt
 
-          # 5. Empty 25 GB sparse qcow2 virtual disk (/dev/vdb) for Calamares walkthrough
+          # 6. Empty 25 GB sparse qcow2 virtual disk (/dev/vdb) for Calamares walkthrough
           qemu-img create -f qcow2 /tmp/demo/install-target.qcow2 25G
-          ls -lh /tmp/demo/assets.img /tmp/demo/install-target.qcow2
 
       - name: Boot ISO in 1080p KVM VM, drive all 11 sections live & record real screen
         run: |
           cat <<'PYEOF' > /tmp/demo/ctl.py
-          import socket, sys, time
+          import os, socket, sys, time
 
           SOCK = "/tmp/demo/qemu-mon.sock"
           KEYMAP = {
@@ -118,23 +175,19 @@ jobs:
               "^": "shift-6", "*": "shift-8", "?": "shift-slash", "`": "grave_accent",
           }
 
-          def cmd(line, wait=0.15):
+          def cmd(line, wait=0.12):
               last_err = None
               for _ in range(8):
                   try:
                       s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
                       s.settimeout(10)
                       s.connect(SOCK)
-                      try:
-                          s.recv(4096)
-                      except Exception:
-                          pass
+                      try: s.recv(4096)
+                      except Exception: pass
                       s.sendall((line + "\n").encode())
                       time.sleep(wait)
-                      try:
-                          s.recv(4096)
-                      except Exception:
-                          pass
+                      try: s.recv(4096)
+                      except Exception: pass
                       s.close()
                       return
                   except Exception as e:
@@ -152,15 +205,66 @@ jobs:
                       key = ch
                   cmd(f"sendkey {key}", wait=delay)
 
+          def ppm_probe(path):
+              with open(path, "rb") as f:
+                  pos = 0
+                  raw = f.read()
+              header = []
+              while len(header) < 3:
+                  nl = raw.index(b"\n", pos)
+                  tok = raw[pos:nl].strip()
+                  pos = nl + 1
+                  if not tok.startswith(b"#"):
+                      header.append(tok)
+              w, h = map(int, header[1].split())
+              data = raw[pos:]
+              def px(x, y):
+                  i = (y * w + x) * 3
+                  return (data[i], data[i+1], data[i+2])
+              return w, h, px(100, 100), px(200, 800), px(960, 15)
+
           mode = sys.argv[1]
           if mode == "dump":
               cmd(f"screendump {sys.argv[2]}", wait=0.8)
           elif mode == "key":
               cmd(f"sendkey {sys.argv[2]}", wait=0.25)
           elif mode == "type":
-              type_str(sys.argv[2])
+              delay = float(sys.argv[4]) if len(sys.argv) > 4 else 0.045
+              type_str(sys.argv[2], delay=delay)
               if len(sys.argv) > 3 and sys.argv[3] == "ret":
-                  cmd("sendkey ret", wait=0.25)
+                  cmd("sendkey ret", wait=0.3)
+          elif mode == "wait_greeter":
+              max_s = int(sys.argv[2])
+              tmp = "/tmp/demo/probe.ppm"
+              for s in range(max_s):
+                  cmd(f"screendump {tmp}", wait=0.5)
+                  try:
+                      w, h, p1, p2, pt = ppm_probe(tmp)
+                      print(f"[wait_greeter {s}] {w}x{h} p100={p1} p200_800={p2} ptop={pt}", flush=True)
+                      # Verified COSMIC Greeter signature: purple space wallpaper (r > g+6 and b > g+6)
+                      if w >= 1280 and p1[0] > p1[1] + 6 and p1[2] > p1[1] + 6 and pt[0] > pt[1] + 6 and pt[2] > pt[1] + 6:
+                          print("GREETER_DETECTED", flush=True)
+                          sys.exit(0)
+                  except Exception as e:
+                      print(f"[wait_greeter {s}] err={e}", flush=True)
+                  time.sleep(1.5)
+              sys.exit(1)
+          elif mode == "wait_desktop":
+              max_s = int(sys.argv[2])
+              tmp = "/tmp/demo/probe.ppm"
+              for s in range(max_s):
+                  cmd(f"screendump {tmp}", wait=0.5)
+                  try:
+                      w, h, p1, p2, pt = ppm_probe(tmp)
+                      print(f"[wait_desktop {s}] {w}x{h} p100={p1} p200_800={p2} ptop={pt}", flush=True)
+                      # Verified On Your Own desktop signature: deep blue top-left + bright cyan aurora at (200,800)
+                      if w >= 1280 and p1[2] > p1[1] > p1[0] and p2[1] > p2[0] + 30 and p2[2] > p2[0] + 40:
+                          print("DESKTOP_DETECTED", flush=True)
+                          sys.exit(0)
+                  except Exception as e:
+                      print(f"[wait_desktop {s}] err={e}", flush=True)
+                  time.sleep(1.5)
+              sys.exit(1)
           elif mode == "quit":
               cmd("quit", wait=0.4)
           PYEOF
@@ -196,7 +300,6 @@ jobs:
             echo "${num}|${now}|${label}" | tee -a "$MARKS"
           }
 
-          # Start real 1080p 30fps screen recording of Xvfb display
           ffmpeg -y -loglevel error \
             -f x11grab -framerate 30 -video_size 1920x1080 -i "$DISPLAY" \
             -c:v libx264 -preset ultrafast -crf 22 -pix_fmt yuv420p \
@@ -223,229 +326,191 @@ jobs:
 
           for i in $(seq 1 25); do
             [ -S /tmp/demo/qemu-mon.sock ] && break
-            if ! kill -0 "$QPID" 2>/dev/null; then
-              echo "QEMU exited early!"; cat "$OUT/qemu.err"; exit 1
-            fi
+            kill -0 "$QPID" 2>/dev/null || { cat "$OUT/qemu.err"; exit 1; }
             sleep 1
           done
 
-          sleep 3
+          sleep 6
           $CTL dump "$OUT/s01_grub.ppm"
-          sleep 26
+          sleep 22
           $CTL dump "$OUT/s01_plymouth.ppm"
-          # Wait until COSMIC Greeter finishes rendering (~78-85s total from boot)
-          sleep 48
+          # Wait deterministically until COSMIC Greeter is ACTUALLY rendered on screen
+          $CTL wait_greeter 90 || echo "WARN: greeter wait timed out"
+          sleep 3
 
           # Section 2: Login and the desktop
           mark 2 "2/11  Login and the COSMIC desktop"
           $CTL dump "$OUT/s02_greeter.ppm"
-          sleep 2
-          $CTL type "live" ret
-          sleep 18
+          sleep 1
+          $CTL type "live" ret 0.12
+          # Verify desktop actually loaded (retry once if greeter still visible)
+          if ! $CTL wait_desktop 25; then
+            echo "Retrying login..."
+            $CTL key ctrl-a
+            $CTL key backspace
+            $CTL type "live" ret 0.12
+            $CTL wait_desktop 25 || echo "WARN: desktop wait timed out"
+          fi
+          sleep 9
           $CTL dump "$OUT/s02_desktop.ppm"
-          sleep 3
-
-          # Helper: run a shell command silently in a fresh cosmic-term? No, keep ONE terminal visible for Section 3!
-          # Section 3: Open terminal from desktop and run system commands
-          mark 3 "3/11  Terminal: os-release, kernel and memory"
-          # Close Welcome app first so desktop is clear
-          $CTL key alt-f4
           sleep 2
-          # Open cosmic-term using verified shortcut Super+T
+
+          # Section 3: Open terminal from desktop and run commands
+          mark 3 "3/11  Terminal: os-release, kernel and memory"
+          $CTL key alt-f4
+          sleep 1.5
           $CTL key meta_l-t
+          sleep 2.5
+          $CTL type "cat /etc/os-release" ret 0.035
           sleep 3
-          $CTL type "cat /etc/os-release" ret
-          sleep 4
-          $CTL type "uname -r" ret
+          $CTL type "uname -r" ret 0.035
+          sleep 2.5
+          $CTL type "free -h" ret 0.035
           sleep 3
-          $CTL type "free -h" ret
-          sleep 4
           $CTL dump "$OUT/s03_terminal.ppm"
 
-          # Stage demo assets into user home using the live terminal (real commands!)
-          $CTL type "sudo mount -o ro /dev/vda /mnt" ret
-          sleep 2
-          $CTL type 'mkdir -p "$HOME/Desktop/Hello Test" "$HOME/Videos" "$HOME/Documents"' ret
+          # Stage demo assets into user home
+          $CTL type "sudo mount -o ro /dev/vda /mnt" ret 0.025
+          sleep 1.5
+          $CTL type 'mkdir -p "$HOME/Desktop/Hello Test" "$HOME/Videos" "$HOME/Documents"' ret 0.02
           sleep 1
-          $CTL type 'cp /mnt/hello_oyo.exe "$HOME/Desktop/Hello Test/" && cp /mnt/sample.mp4 "$HOME/Videos/" && cp /mnt/demo-doc.txt "$HOME/Documents/"' ret
-          sleep 2
-          # Log system facts to serial for strict PASS/FAIL reporting
-          $CTL type 'sudo sh -c "{ uname -a; cat /etc/os-release; ls -la /dev/dri; cat /proc/cmdline; echo ===STAGE_OK===; } > /dev/ttyS0"' ret
-          sleep 2
+          $CTL type 'cp /mnt/hello_oyo.exe "$HOME/Desktop/Hello Test/" && cp /mnt/sample.mp4 "$HOME/Videos/" && cp /mnt/demo-doc.txt "$HOME/Documents/"' ret 0.02
+          sleep 1.5
+          $CTL type 'sudo sh -c "{ uname -a; cat /etc/os-release; ls -la /dev/dri; cat /proc/cmdline; echo ===STAGE_OK===; } > /dev/ttyS0"' ret 0.02
+          sleep 1
 
           # Section 4: App launcher, dock, workspaces and window tiling
           mark 4 "4/11  App launcher, dock, workspaces and tiling"
-          # Open COSMIC Launcher (Super+/)
           $CTL key meta_l-slash
-          sleep 3
+          sleep 2.5
           $CTL dump "$OUT/s04_launcher.ppm"
           $CTL key esc
           sleep 1
-          # Open App Library (Super+A)
           $CTL key meta_l-a
-          sleep 3
+          sleep 2.5
           $CTL dump "$OUT/s04_applibrary.ppm"
           $CTL key esc
           sleep 1
-          # Launch a 2nd window (cosmic-edit) alongside cosmic-term to demonstrate tiling
-          $CTL type "cosmic-edit >/dev/null 2>&1 &" ret
-          sleep 3
+          $CTL type "cosmic-edit >/dev/null 2>&1 &" ret 0.025
+          sleep 2.5
           $CTL dump "$OUT/s04_tiled.ppm"
-          # Toggle tiling off & back on (Super+Y)
           $CTL key meta_l-y
-          sleep 2
+          sleep 1.5
           $CTL key meta_l-y
-          sleep 2
-          # Switch to Workspace 2 (Super+2) then back to Workspace 1 (Super+1)
+          sleep 1.5
           $CTL key meta_l-2
-          sleep 3
+          sleep 2.5
           $CTL dump "$OUT/s04_ws2.ppm"
           $CTL key meta_l-1
-          sleep 2
-          # Close cosmic-edit (Super+Q)
+          sleep 1.5
           $CTL key meta_l-q
           sleep 1
 
-          # Section 5: File manager — create, rename, move and delete a test folder
+          # Section 5: File manager: create, rename, move and delete a test folder
           mark 5 "5/11  File manager: create, rename, move and delete"
-          $CTL type "cosmic-files >/dev/null 2>&1 &" ret
+          $CTL type "cosmic-files >/dev/null 2>&1 &" ret 0.025
           sleep 3
           $CTL dump "$OUT/s05_files_open.ppm"
-          # Try GUI folder create inside cosmic-files (Ctrl+Shift+N)
           $CTL key ctrl-shift-n
-          sleep 2
-          $CTL type "gui-test-dir" ret
+          sleep 1.5
+          $CTL type "gui-test-dir" ret 0.035
           sleep 2
           $CTL dump "$OUT/s05_files_created.ppm"
-          # Open a tiled terminal alongside cosmic-files to clearly show create, rename, move & delete live
           $CTL key meta_l-t
+          sleep 1.5
+          $CTL type "mkdir -p ~/oyo-test-folder && ls -ld ~/oyo-test-folder" ret 0.025
           sleep 2
-          $CTL type "clear" ret
-          $CTL type "mkdir -p ~/oyo-test-folder && ls -ld ~/oyo-test-folder" ret
-          sleep 3
           $CTL dump "$OUT/s05_created_term.ppm"
-          $CTL type "mv ~/oyo-test-folder ~/oyo-renamed && ls -ld ~/oyo-renamed" ret
-          sleep 3
-          $CTL type "mv ~/oyo-renamed ~/Documents/oyo-renamed && ls -ld ~/Documents/oyo-renamed" ret
-          sleep 3
-          $CTL type "rm -rf ~/Documents/oyo-renamed ~/gui-test-dir && echo DELETED_OK" ret
+          $CTL type "mv ~/oyo-test-folder ~/oyo-renamed && mv ~/oyo-renamed ~/Documents/oyo-renamed && ls -ld ~/Documents/oyo-renamed" ret 0.02
+          sleep 2.5
+          $CTL type "rm -rf ~/Documents/oyo-renamed ~/gui-test-dir && echo DELETED_OK" ret 0.02
           sleep 2
           $CTL dump "$OUT/s05_deleted.ppm"
-          # Close extra terminal and cosmic-files
-          $CTL type "exit" ret
+          $CTL type "exit" ret 0.03
           sleep 1
           $CTL key meta_l-q
           sleep 1
 
           # Section 6: Customising: wallpaper, dark/light mode, accent colour, panel & dock
           mark 6 "6/11  Customising: wallpaper, theme, accent, panel and dock"
-          $CTL type 'cosmic-settings wallpaper >/dev/null 2>&1 &' ret
-          sleep 3
+          $CTL type 'cosmic-settings wallpaper >/dev/null 2>&1 &' ret 0.025
+          sleep 2.5
           $CTL dump "$OUT/s06_settings_wallpaper.ppm"
-          # Live wallpaper switch via COSMIC Background config
-          $CTL type 'sed -i "s|wallpaper.jpg|dawn-ridge.jpg|" ~/.config/cosmic/com.system76.CosmicBackground/v1/all' ret
-          sleep 3
+          $CTL type '/mnt/s6_custom.sh &' ret 0.03
+          sleep 5
           $CTL dump "$OUT/s06_wallpaper_dawn.ppm"
-          $CTL type 'sed -i "s|dawn-ridge.jpg|ocean-contours.jpg|" ~/.config/cosmic/com.system76.CosmicBackground/v1/all' ret
-          sleep 3
-          $CTL dump "$OUT/s06_wallpaper_ocean.ppm"
-          $CTL type 'sed -i "s|ocean-contours.jpg|wallpaper.jpg|" ~/.config/cosmic/com.system76.CosmicBackground/v1/all' ret
-          sleep 2
-          # Appearance: Dark -> Light -> Dark + Accent colour change
-          $CTL type 'cosmic-settings appearance >/dev/null 2>&1 &' ret
-          sleep 3
-          $CTL type 'echo false > ~/.config/cosmic/com.system76.CosmicTheme.Mode/v1/is_dark' ret
           sleep 4
+          $CTL dump "$OUT/s06_wallpaper_ocean.ppm"
+          sleep 8
           $CTL dump "$OUT/s06_light_mode.ppm"
-          $CTL type 'echo true > ~/.config/cosmic/com.system76.CosmicTheme.Mode/v1/is_dark' ret
-          sleep 3
-          # Purple accent -> back to cyan
-          $CTL type 'printf "Some((\n    red: 0.68,\n    green: 0.42,\n    blue: 0.98,\n))\n" > ~/.config/cosmic/com.system76.CosmicTheme.Dark.Builder/v1/accent' ret
-          sleep 3
+          sleep 7
           $CTL dump "$OUT/s06_accent_purple.ppm"
-          $CTL type 'printf "Some((\n    red: 0.22,\n    green: 0.74,\n    blue: 0.97,\n))\n" > ~/.config/cosmic/com.system76.CosmicTheme.Dark.Builder/v1/accent' ret
-          sleep 2
-          # Panel & Dock live changes
-          $CTL type 'cosmic-settings dock >/dev/null 2>&1 &' ret
-          sleep 2
-          $CTL type 'mkdir -p ~/.config/cosmic/com.system76.CosmicPanel.Dock/v1 ~/.config/cosmic/com.system76.CosmicPanel.Panel/v1' ret
-          $CTL type 'echo Left > ~/.config/cosmic/com.system76.CosmicPanel.Dock/v1/anchor' ret
-          sleep 3
+          sleep 9
           $CTL dump "$OUT/s06_dock_left.ppm"
-          $CTL type 'echo Bottom > ~/.config/cosmic/com.system76.CosmicPanel.Dock/v1/anchor' ret
-          sleep 2
-          $CTL type 'cosmic-settings panel >/dev/null 2>&1 &' ret
-          sleep 2
-          $CTL type 'echo L > ~/.config/cosmic/com.system76.CosmicPanel.Panel/v1/size' ret
-          sleep 2
-          $CTL type 'echo XS > ~/.config/cosmic/com.system76.CosmicPanel.Panel/v1/size' ret
-          sleep 1
-          $CTL type 'pkill cosmic-settings || true' ret
-          sleep 1
+          sleep 11
+          $CTL dump "$OUT/s06_after_custom.ppm"
 
           # Section 7: Wi-Fi, sound and display settings
           mark 7 "7/11  Wi-Fi, sound and display settings"
-          $CTL type 'cosmic-settings network >/dev/null 2>&1 &' ret
+          $CTL type 'cosmic-settings network >/dev/null 2>&1 &' ret 0.025
           sleep 5
           $CTL dump "$OUT/s07_network.ppm"
-          $CTL type 'pkill cosmic-settings || true' ret
+          $CTL type 'pkill cosmic-settings || true' ret 0.025
           sleep 1
-          $CTL type 'cosmic-settings sound >/dev/null 2>&1 &' ret
+          $CTL type 'cosmic-settings sound >/dev/null 2>&1 &' ret 0.025
           sleep 5
           $CTL dump "$OUT/s07_sound.ppm"
-          $CTL type 'pkill cosmic-settings || true' ret
+          $CTL type 'pkill cosmic-settings || true' ret 0.025
           sleep 1
-          $CTL type 'cosmic-settings displays >/dev/null 2>&1 &' ret
+          $CTL type 'cosmic-settings displays >/dev/null 2>&1 &' ret 0.025
           sleep 5
           $CTL dump "$OUT/s07_displays.ppm"
-          $CTL type 'pkill cosmic-settings || true' ret
+          $CTL type 'pkill cosmic-settings || true' ret 0.025
           sleep 1
 
           # Section 8: Browser, office app and media player
           mark 8 "8/11  Firefox ESR, LibreOffice Writer and VLC"
-          $CTL type 'firefox-esr >/dev/null 2>&1 &' ret
-          sleep 8
-          $CTL dump "$OUT/s08_firefox.ppm"
-          $CTL type 'pkill firefox-esr || true' ret
-          sleep 1
-          $CTL type 'libreoffice --writer "$HOME/Documents/demo-doc.txt" >/dev/null 2>&1 &' ret
+          $CTL type 'firefox-esr >/dev/null 2>&1 &' ret 0.025
           sleep 9
+          $CTL dump "$OUT/s08_firefox.ppm"
+          $CTL type 'pkill firefox-esr || true' ret 0.025
+          sleep 1.5
+          $CTL type 'libreoffice --writer "$HOME/Documents/demo-doc.txt" >/dev/null 2>&1 &' ret 0.02
+          sleep 10
           $CTL dump "$OUT/s08_libreoffice.ppm"
-          $CTL type 'pkill soffice.bin || true' ret
-          sleep 1
-          $CTL type 'vlc --no-video-title-show "$HOME/Videos/sample.mp4" >/dev/null 2>&1 &' ret
+          $CTL type 'pkill soffice.bin || true' ret 0.025
+          sleep 1.5
+          $CTL type 'vlc --no-video-title-show "$HOME/Videos/sample.mp4" >/dev/null 2>&1 &' ret 0.02
           sleep 8
           $CTL dump "$OUT/s08_vlc.ppm"
-          $CTL type 'pkill vlc || true' ret
+          $CTL type 'pkill vlc || true' ret 0.025
           sleep 1
 
           # Section 9: Running a safe test .exe with Proton (umu-run)
           mark 9 "9/11  Safe test .exe with Proton (umu-run)"
-          $CTL type 'clear' ret
-          $CTL type 'ls -la "$HOME/Desktop/Hello Test/hello_oyo.exe"' ret
-          sleep 2
-          $CTL type 'xdg-mime query default application/x-ms-dos-executable' ret
-          sleep 2
-          $CTL type 'timeout 55 /usr/local/bin/oyo-run-exe "$HOME/Desktop/Hello Test/hello_oyo.exe" 2>&1 | tee /tmp/exe-run.log; echo EXE_RC=$?' ret
-          sleep 26
+          $CTL type 'clear' ret 0.03
+          $CTL type 'ls -la "$HOME/Desktop/Hello Test/hello_oyo.exe"' ret 0.025
+          sleep 1.5
+          $CTL type 'xdg-mime query default application/x-ms-dos-executable' ret 0.02
+          sleep 1.5
+          $CTL type 'timeout 55 /usr/local/bin/oyo-run-exe "$HOME/Desktop/Hello Test/hello_oyo.exe" 2>&1 | tee /tmp/exe-run.log; echo EXE_RC=$?' ret 0.02
+          sleep 25
           $CTL dump "$OUT/s09_proton_mid.ppm"
-          sleep 32
+          sleep 33
           $CTL dump "$OUT/s09_proton_end.ppm"
-          $CTL type 'sudo sh -c "{ echo ===EXE_LOG===; cat /tmp/exe-run.log; ls -la /home/user/.local/state/on-your-own/exe-launcher/ 2>&1; tail -n 60 /home/user/.local/state/on-your-own/exe-launcher/*.log 2>&1; echo ===EXE_DONE===; } > /dev/ttyS0"' ret
-          sleep 2
+          $CTL type 'sudo sh -c "{ echo ===EXE_LOG===; cat /tmp/exe-run.log; ls -la /home/user/.local/state/on-your-own/exe-launcher/ 2>&1; tail -n 60 /home/user/.local/state/on-your-own/exe-launcher/*.log 2>&1; echo ===EXE_DONE===; } > /dev/ttyS0"' ret 0.02
+          sleep 1.5
 
-          # Section 10: Installer walkthrough using an empty virtual disk (/dev/vdb, 25 GB)
+          # Section 10: Installer walkthrough using empty 25 GB virtual disk (/dev/vdb)
           mark 10 "10/11  Calamares installer (empty 25 GB disk)"
-          $CTL type 'lsblk -d -o NAME,SIZE,MODEL' ret
+          $CTL type 'lsblk -d -o NAME,SIZE,MODEL' ret 0.025
           sleep 2
-          # Run real calamares-install-debian; if PolicyKit prompts, type password 'live'
-          $CTL type 'calamares-install-debian >/tmp/calamares.log 2>&1 &' ret
+          $CTL type 'calamares-install-debian >/tmp/calamares.log 2>&1 &' ret 0.025
           sleep 4
           $CTL dump "$OUT/s10_cal_1_start.ppm"
-          $CTL type 'live' ret
+          $CTL type 'live' ret 0.08
           sleep 5
           $CTL dump "$OUT/s10_cal_2_welcome.ppm"
-          # Step through pages with Alt+N (Next)
           $CTL key alt-n
           sleep 3
           $CTL dump "$OUT/s10_cal_3_location.ppm"
@@ -456,15 +521,14 @@ jobs:
           sleep 4
           $CTL dump "$OUT/s10_cal_5_partition.ppm"
           sleep 2
-          # Close Calamares cleanly via Super+Q (returns focus to terminal) without erasing data
           $CTL key meta_l-q
-          sleep 2
+          sleep 1.5
 
           # Section 11: Shut down
           mark 11 "11/11  Shutting down"
-          $CTL type 'sudo sh -c "{ echo ===CAL_LOG===; cat /tmp/calamares.log; echo ===DEMO_END===; } > /dev/ttyS0"' ret
-          sleep 2
-          $CTL type 'sudo poweroff' ret
+          $CTL type 'sudo sh -c "{ echo ===CAL_LOG===; cat /tmp/calamares.log; echo ===DEMO_END===; } > /dev/ttyS0"' ret 0.02
+          sleep 1.5
+          $CTL type 'sudo poweroff' ret 0.03
           sleep 5
           $CTL dump "$OUT/s11_shutdown.ppm"
           for i in $(seq 1 20); do
@@ -477,7 +541,6 @@ jobs:
           kill -INT "$FFPID" 2>/dev/null || true
           wait "$FFPID" 2>/dev/null || true
 
-          # Record final duration
           END_T=$(python3 -c "import time; print(f'{time.time()-${T0}:.3f}')")
           echo "END|${END_T}|done" | tee -a "$MARKS"
           ls -lh "$RAW" "$OUT"
@@ -515,7 +578,6 @@ jobs:
           for i, (num, start, label) in enumerate(marks):
               stop = marks[i + 1][1] if i + 1 < len(marks) else (end_t or start + 30.0)
               safe = label.replace("\\", "\\\\").replace(":", "\\:").replace("'", "\\'")
-              # Clean top-left translucent chapter caption bar (avoids top panel, clock, and bottom dock)
               filters.append(
                   f"drawtext=fontfile={font}:text='{safe}':"
                   f"fontsize=26:fontcolor=white:box=1:boxcolor=black@0.75:boxborderw=12:"
@@ -533,7 +595,6 @@ jobs:
               "-pix_fmt", "yuv420p", "-movflags", "+faststart",
               out_mp4,
           ]
-          print("Running:", " ".join(cmd[:6]), "...")
           subprocess.run(cmd, check=True)
           print("Done:", os.path.getsize(out_mp4), "bytes")
           PYEOF
