@@ -1,0 +1,255 @@
+name: Verify Proton 64-bit & 32-bit on v1.2.3 (with Network Diagnostics)
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        required: false
+        default: "v1.2.3"
+
+permissions:
+  contents: read
+
+jobs:
+  verify-proton:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+
+    steps:
+      - name: Free disk space & verify KVM
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          if [ -e /dev/kvm ]; then
+            echo "KVM=available" >> "$GITHUB_ENV"
+            sudo chmod 666 /dev/kvm
+          else
+            echo "KVM=unavailable" >> "$GITHUB_ENV"
+          fi
+
+      - name: Install QEMU, OVMF, mingw-w64 & ImageMagick
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq qemu-system-x86 ovmf mingw-w64 imagemagick
+
+      - name: Download & recombine v1.2.3 ISO
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ inputs.release_tag || 'v1.2.3' }}
+        run: |
+          mkdir -p /tmp/p3/dl /tmp/p3/out /tmp/p3/assets
+          gh release download "$TAG" -R "${{ github.repository }}" -D /tmp/p3/dl --pattern "*.iso.*"
+          SHA_FILE=$(ls /tmp/p3/dl/*.iso.sha256 | head -n1)
+          ISO_NAME=$(awk '{print $2}' "$SHA_FILE")
+          echo "ISO_NAME=$ISO_NAME" >> "$GITHUB_ENV"
+          cat /tmp/p3/dl/${ISO_NAME}.part-* > "/tmp/p3/${ISO_NAME}"
+          (cd /tmp/p3 && cp "$SHA_FILE" . && sha256sum -c "$(basename "$SHA_FILE")")
+          rm -rf /tmp/p3/dl
+
+      - name: Build safe 64/32-bit EXEs & guest runner
+        run: |
+          cat <<'CEOF' > /tmp/p3/assets/hello_template.c
+          #include <stdio.h>
+          int main(void) {
+              FILE *f = fopen(OUTFILE, "w");
+              if (!f) return 2;
+              fprintf(f, "%s\n", MARKER);
+              fclose(f);
+              return 0;
+          }
+          CEOF
+          x86_64-w64-mingw32-gcc -O2 '-DOUTFILE="oyo64_ok.txt"' '-DMARKER="OYO_PROTON_64BIT_OK"' /tmp/p3/assets/hello_template.c -o /tmp/p3/assets/hello64.exe
+          i686-w64-mingw32-gcc -O2 '-DOUTFILE="oyo32_ok.txt"' '-DMARKER="OYO_PROTON_32BIT_OK"' /tmp/p3/assets/hello_template.c -o /tmp/p3/assets/hello32.exe
+
+          cat <<'EOF' > /tmp/p3/assets/run_p3.sh
+          #!/usr/bin/env bash
+          set -uo pipefail
+          log() { sudo sh -c "printf '%s\n' '$1' > /dev/ttyS0"; }
+          mkdir -p "$HOME/Desktop/Test 64 Bit" "$HOME/Desktop/Test 32 Bit"
+          cp /mnt/hello64.exe "$HOME/Desktop/Test 64 Bit/hello64.exe"
+          cp /mnt/hello32.exe "$HOME/Desktop/Test 32 Bit/hello32.exe"
+          rm -f "$HOME/Desktop/Test 64 Bit/oyo64_ok.txt" "$HOME/Desktop/Test 32 Bit/oyo32_ok.txt"
+
+          {
+            echo "=== NETWORK DIAGNOSTICS ==="
+            ip -br a
+            ip r
+            nmcli -t dev status 2>&1 || true
+            echo "--- CURL UMU-PROTON API ---"
+            curl -sI --max-time 15 https://api.github.com/repos/Open-Wine-Components/umu-proton/releases/latest 2>&1 | head -n 12 || true
+            echo "--- CURL GITHUB ---"
+            curl -sI --max-time 15 https://github.com 2>&1 | head -n 5 || true
+            echo "--- WAIT FOR NETWORK IF NEEDED ---"
+            for w in 1 2 3 4 5; do
+              curl -sfI --max-time 10 https://github.com >/dev/null && echo "NET_UP_AT_$w" && break
+              sleep 4
+            done
+            echo "=== DRY RUN ==="
+            OYO_DRY_RUN=1 /usr/local/bin/oyo-run-exe "$HOME/Desktop/Test 64 Bit/hello64.exe" 2>&1
+            echo "=== LIVE RUN 64-BIT ==="
+            timeout 240 /usr/local/bin/oyo-run-exe "$HOME/Desktop/Test 64 Bit/hello64.exe" 2>&1
+            RC64=$?
+            echo "RC64=$RC64"
+            ls -la "$HOME/Desktop/Test 64 Bit/"
+            [ -f "$HOME/Desktop/Test 64 Bit/oyo64_ok.txt" ] && echo "FILE64=$(cat "$HOME/Desktop/Test 64 Bit/oyo64_ok.txt")" || echo "FILE64=MISSING"
+            echo "=== LIVE RUN 32-BIT ==="
+            timeout 150 /usr/local/bin/oyo-run-exe "$HOME/Desktop/Test 32 Bit/hello32.exe" 2>&1
+            RC32=$?
+            echo "RC32=$RC32"
+            ls -la "$HOME/Desktop/Test 32 Bit/"
+            [ -f "$HOME/Desktop/Test 32 Bit/oyo32_ok.txt" ] && echo "FILE32=$(cat "$HOME/Desktop/Test 32 Bit/oyo32_ok.txt")" || echo "FILE32=MISSING"
+            echo "=== PREFIXES ==="
+            ls -la "$HOME/.local/share/oyo-exe-prefixes/"
+            echo "=== LAUNCHER LOGS ==="
+            for lf in "$HOME/.local/state/on-your-own/exe-launcher/"*.log; do
+              echo ">>> $lf <<<"
+              tail -n 60 "$lf"
+            done
+          } | tee /tmp/p3_summary.txt | sudo tee /dev/ttyS0 >/dev/null
+          echo "=== SUMMARY ==="
+          grep -E "NET_UP|RC64|RC32|FILE64|FILE32|GAMEID=" /tmp/p3_summary.txt || true
+          sleep 2
+          log "SNAP|p3_proton_done"
+          sleep 5
+          sudo poweroff
+          EOF
+          chmod 0755 /tmp/p3/assets/run_p3.sh
+
+          truncate -s 16M /tmp/p3/assets.img
+          mkfs.ext4 -q -F -L oyop3 /tmp/p3/assets.img
+          mkdir -p /tmp/p3/mnt
+          sudo mount -o loop /tmp/p3/assets.img /tmp/p3/mnt
+          sudo cp /tmp/p3/assets/hello64.exe /tmp/p3/assets/hello32.exe /tmp/p3/assets/run_p3.sh /tmp/p3/mnt/
+          sudo chmod 0755 /tmp/p3/mnt/run_p3.sh
+          sudo umount /tmp/p3/mnt
+
+      - name: Write QMP/monitor helper
+        run: |
+          cat <<'PYEOF' > /tmp/p3/qctl.py
+          import socket, sys, time
+          MON = "/tmp/p3/mon.sock"
+          KEYMAP = {
+              " ": "spc", "\n": "ret", "-": "minus", "_": "shift-minus",
+              ".": "dot", "/": "slash", ":": "shift-semicolon", ";": "semicolon",
+              "=": "equal", ">": "shift-dot", "<": "shift-comma", "'": "apostrophe",
+              '"': "shift-apostrophe", ",": "comma", "&": "shift-7", "$": "shift-4",
+          }
+          def mon_cmd(line, wait=0.12):
+              for _ in range(8):
+                  try:
+                      s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                      s.settimeout(10); s.connect(MON)
+                      try: s.recv(4096)
+                      except Exception: pass
+                      s.sendall((line + "\n").encode()); time.sleep(wait)
+                      try: s.recv(4096)
+                      except Exception: pass
+                      s.close(); return
+                  except Exception as e:
+                      last = e; time.sleep(0.4)
+              raise last
+          def type_str(text, delay=0.04):
+              for ch in text:
+                  if ch in KEYMAP: k = KEYMAP[ch]
+                  elif ch.isupper(): k = "shift-" + ch.lower()
+                  else: k = ch
+                  mon_cmd(f"sendkey {k}", wait=delay)
+          def ppm_stats(path):
+              with open(path, "rb") as f: raw = f.read()
+              pos = 0; header = []
+              while len(header) < 3:
+                  nl = raw.index(b"\n", pos); tok = raw[pos:nl].strip(); pos = nl + 1
+                  if not tok.startswith(b"#"): header.append(tok)
+              w, h = map(int, header[1].split()); data = raw[pos:]
+              def px(x, y):
+                  i = (y * w + x) * 3; return (data[i], data[i+1], data[i+2])
+              return w, h, px(100, 100), px(200, 800), px(960, 15)
+          mode = sys.argv[1]
+          if mode == "dump": mon_cmd(f"screendump {sys.argv[2]}", wait=0.7)
+          elif mode == "key": mon_cmd(f"sendkey {sys.argv[2]}", wait=0.25)
+          elif mode == "type":
+              delay = float(sys.argv[4]) if len(sys.argv) > 4 else 0.04
+              type_str(sys.argv[2], delay=delay)
+              if len(sys.argv) > 3 and sys.argv[3] == "ret": mon_cmd("sendkey ret", wait=0.25)
+          elif mode == "wait_greeter":
+              tmp = "/tmp/p3/probe.ppm"
+              for s in range(int(sys.argv[2])):
+                  mon_cmd(f"screendump {tmp}", wait=0.4)
+                  try:
+                      w, h, p1, p2, pt = ppm_stats(tmp)
+                      if w >= 1280 and p1[0] > p1[1] + 6 and p1[2] > p1[1] + 6 and pt[0] > pt[1] + 6:
+                          print(f"GREETER_OK at {s}", flush=True); sys.exit(0)
+                  except Exception: pass
+                  time.sleep(1.5)
+              sys.exit(1)
+          elif mode == "wait_desktop":
+              tmp = "/tmp/p3/probe.ppm"
+              for s in range(int(sys.argv[2])):
+                  mon_cmd(f"screendump {tmp}", wait=0.4)
+                  try:
+                      w, h, p1, p2, pt = ppm_stats(tmp)
+                      if w >= 1280 and p1[2] > p1[1] > p1[0] and p2[1] > p2[0] + 20 and p2[2] > p2[0] + 30:
+                          print(f"DESKTOP_OK at {s}", flush=True); sys.exit(0)
+                  except Exception: pass
+                  time.sleep(1.5)
+              sys.exit(1)
+          PYEOF
+
+      - name: Run Proton 64-bit & 32-bit check with explicit virtio-net-pci user networking
+        run: |
+          ISO="/tmp/p3/${ISO_NAME}"
+          OUT="/tmp/p3/out"
+          SERIAL="$OUT/serial_proton.log"
+          CTL="python3 /tmp/p3/qctl.py"
+          KVM_FLAG=""
+          [ "${KVM}" = "available" ] && KVM_FLAG="-enable-kvm -cpu host"
+          : > "$SERIAL"
+          rm -f /tmp/p3/mon.sock
+          qemu-system-x86_64 $KVM_FLAG -m 8192 -smp 4 \
+            -device virtio-vga,xres=1920,yres=1080 \
+            -bios /usr/share/ovmf/OVMF.fd \
+            -cdrom "$ISO" -boot d \
+            -drive file=/tmp/p3/assets.img,format=raw,if=virtio,readonly=on \
+            -netdev user,id=net0 -device virtio-net-pci,netdev=net0 \
+            -audiodev none,id=snd0 -device ich9-intel-hda -device hda-duplex,audiodev=snd0 \
+            -usb -device usb-tablet \
+            -display none \
+            -serial file:"$SERIAL" \
+            -monitor unix:/tmp/p3/mon.sock,server,nowait \
+            -no-reboot 2>"$OUT/qemu_proton.err" &
+          QPID=$!
+          for i in $(seq 1 25); do [ -S /tmp/p3/mon.sock ] && break; sleep 1; done
+          $CTL wait_greeter 120
+          sleep 2
+          $CTL type "live" ret 0.12
+          if ! $CTL wait_desktop 30; then
+            $CTL key ctrl-a; $CTL key backspace; $CTL type "live" ret 0.12
+            $CTL wait_desktop 30
+          fi
+          sleep 8
+          $CTL key alt-f4; sleep 1.5
+          $CTL key meta_l-t; sleep 2.5
+          $CTL type 'sudo mount -o ro /dev/vda /mnt && /mnt/run_p3.sh' ret 0.025
+
+          SEEN=""
+          for tick in $(seq 1 600); do
+            if [ -f "$SERIAL" ] && grep -q "SNAP|p3_proton_done" "$SERIAL" && [ -z "$SEEN" ]; then
+              SEEN=1
+              $CTL dump "$OUT/p3_proton_done.ppm" 2>/dev/null || true
+            fi
+            kill -0 "$QPID" 2>/dev/null || break
+            sleep 1
+          done
+          wait "$QPID" 2>/dev/null || true
+          for f in "$OUT"/*.ppm; do
+            [ -f "$f" ] && convert "$f" "${f%.ppm}.png" && rm -f "$f"
+          done
+          echo "=== SERIAL PROTON ==="
+          cat "$SERIAL" || true
+
+      - name: Upload Proton verification artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: on-your-own-1.2.3-proton
+          path: /tmp/p3/out/
+          retention-days: 30
