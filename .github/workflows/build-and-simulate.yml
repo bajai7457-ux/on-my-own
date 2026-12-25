@@ -76,7 +76,7 @@ jobs:
           ! grep -q "insmod play" iso-builder/binary/boot/grub/config.cfg
           echo "=== Verify Calamares UEFI removable fallback patch ==="
           grep -q '"--removable"' iso-builder/chroot/usr/lib/x86_64-linux-gnu/calamares/modules/bootloader/main.py
-          python3 -m py_compile iso-builder/chroot/usr/lib/x86_64-linux-gnu/calamares/modules/bootloader/main.py
+          python3 -c "import ast; ast.parse(open('iso-builder/chroot/usr/lib/x86_64-linux-gnu/calamares/modules/bootloader/main.py', encoding='utf-8').read()); print('bootloader/main.py syntax OK')"
           echo "=== Verify umu-run, GAMEID=umu-default, VLC conditional wrapper, libreoffice-gtk3 & branding ==="
           sudo chroot iso-builder/chroot /usr/local/bin/umu-run --version
           grep -q 'GAMEID="${OYO_GAMEID:-umu-default}"' iso-builder/chroot/usr/local/bin/oyo-run-exe
@@ -85,7 +85,7 @@ jobs:
           sudo chroot iso-builder/chroot dpkg-query -W -f='${Status}\n' libreoffice-gtk3 | grep -q "install ok installed"
           grep -q 'LIVE_USER_FULLNAME="On Your Own Live"' iso-builder/chroot/etc/live/config.conf.d/on-your-own.conf
           test -f iso-builder/chroot/var/lib/cosmic-greeter/.config/cosmic/com.system76.CosmicBackground/v1/all
-          python3 -m py_compile iso-builder/chroot/usr/local/bin/on-your-own-welcome
+          python3 -c "import ast; ast.parse(open('iso-builder/chroot/usr/local/bin/on-your-own-welcome', encoding='utf-8').read()); print('on-your-own-welcome syntax OK')"
           cat iso-builder/chroot/usr/share/applications/mimeapps.list
           cat iso-builder/chroot/etc/skel/.config/cosmic/com.system76.CosmicFiles/v1/tab
 
