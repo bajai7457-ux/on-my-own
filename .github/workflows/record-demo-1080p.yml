@@ -42,7 +42,7 @@ jobs:
           TAG: ${{ inputs.release_tag || 'v1.2.1' }}
         run: |
           mkdir -p /tmp/demo/dl /tmp/demo/out /tmp/demo/assets
-          gh release download "$TAG" -D /tmp/demo/dl --pattern "*.iso.*"
+          gh release download "$TAG" -R "${{ github.repository }}" -D /tmp/demo/dl --pattern "*.iso.*"
           SHA_FILE=$(ls /tmp/demo/dl/*.iso.sha256 | head -n1)
           ISO_NAME=$(awk '{print $2}' "$SHA_FILE")
           echo "ISO_NAME=$ISO_NAME" >> "$GITHUB_ENV"
