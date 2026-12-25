@@ -2,11 +2,16 @@
 set -e
 echo "I: [On Your Own] Enabling power-profiles-daemon and installing WhiteSur GTK themes..."
 systemctl enable power-profiles-daemon
-command -v sudo sassc glib-compile-resources xmllint || true
+for tool in sudo sassc glib-compile-resources xmllint; do
+    command -v "$tool" || { echo "E: Missing required tool: $tool" >&2; exit 1; }
+done
 git clone --depth=1 https://github.com/vinceliuice/WhiteSur-gtk-theme.git /tmp/whitesur
-# WhiteSur libs/lib-core.sh runs `set -Eeo pipefail` and calls `getent passwd "$MY_USERNAME"`,
-# which exits silently inside a chroot where logname/USER/SUDO_USER are unset.
-env USER=root SUDO_USER=root HOME=/root /tmp/whitesur/install.sh -d /usr/share/themes -c Dark -c Light
+# WhiteSur libs/lib-core.sh runs `set -Eeo pipefail`, calls `getent passwd "$MY_USERNAME"`,
+# calls `setterm -cursor off/on` (fails without TTY/TERM in chroot), and hides stderr in error_log.txt.
+sed -i 's|setterm -cursor off|true|g; s|setterm -cursor on|true|g; s|exec 2> "\${WHITESUR_TMP_DIR}/error_log.txt"|true|g' /tmp/whitesur/libs/lib-core.sh
+# Use --shell -i simple so no Apple logo start icon is installed.
+env USER=root SUDO_USER=root HOME=/root TERM=xterm \
+    /tmp/whitesur/install.sh -d /usr/share/themes -c Dark -c Light --shell -i simple
 rm -rf /tmp/whitesur /tmp/WhiteSur.lock
 ls -ld /usr/share/themes/WhiteSur-*
 mkdir -p /etc/skel/.config/gtk-3.0 /etc/skel/.config/gtk-4.0
