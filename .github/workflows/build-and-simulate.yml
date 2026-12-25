@@ -43,7 +43,7 @@ jobs:
       - name: Build Debian Testing (forky) live-build Docker image
         run: docker build -t oyo-builder:forky -f Dockerfile.builder .
 
-      - name: Build On Your Own 1.2 ISO
+      - name: Build On Your Own 1.2.1 ISO
         run: |
           chmod 0755 iso-builder/config/hooks/normal/00*.hook.* \
                      iso-builder/config/includes.chroot/usr/local/bin/* \
@@ -52,30 +52,36 @@ jobs:
           docker run --rm --privileged \
             -v "${{ github.workspace }}/iso-builder:/work" \
             oyo-builder:forky \
-            sh -c 'lb clean && lb config && lb build 2>&1 | tee build-1.2.log'
+            sh -c 'lb clean && lb config && lb build 2>&1 | tee build-1.2.1.log'
 
-      - name: Verify ISO integrity, size limits, and umu-launcher setup
+      - name: Verify ISO integrity, xinit fix, GRUB timeout, and umu-launcher setup
         run: |
           mkdir -p iso-builder/out
-          sudo cp iso-builder/live-image-amd64.hybrid.iso iso-builder/out/on-your-own-1.2-amd64.iso
-          sudo chown "$(id -u):$(id -g)" iso-builder/out/on-your-own-1.2-amd64.iso
-          (cd iso-builder/out && sha256sum on-your-own-1.2-amd64.iso > on-your-own-1.2-amd64.iso.sha256)
-          cat iso-builder/out/on-your-own-1.2-amd64.iso.sha256
+          sudo cp iso-builder/live-image-amd64.hybrid.iso iso-builder/out/on-your-own-1.2.1-amd64.iso
+          sudo chown "$(id -u):$(id -g)" iso-builder/out/on-your-own-1.2.1-amd64.iso
+          (cd iso-builder/out && sha256sum on-your-own-1.2.1-amd64.iso > on-your-own-1.2.1-amd64.iso.sha256)
+          cat iso-builder/out/on-your-own-1.2.1-amd64.iso.sha256
           SQ_SIZE=$(stat -c "%s" iso-builder/binary/live/filesystem.squashfs)
           echo "SquashFS size: ${SQ_SIZE} bytes"
           test "$SQ_SIZE" -lt 4294967296 || echo "::warning::SquashFS exceeds 4 GiB FAT32 limit"
-          grep -E "^(E:|Err:|dpkg: error)" iso-builder/build-1.2.log && exit 1 || true
+          grep -E "^(E:|Err:|dpkg: error)" iso-builder/build-1.2.1.log && exit 1 || true
+          echo "=== Verify cosmic-greeter / 0140-xinit fix ==="
+          grep -q "nox11autologin" iso-builder/binary/boot/grub/grub.cfg
+          test -f iso-builder/chroot/var/lib/live/config/xinit
+          test ! -f iso-builder/chroot/etc/profile.d/zz-live-config_xinit.sh
+          echo "=== Verify 5-second auto-boot timeouts ==="
+          grep -q "^set timeout=5$" iso-builder/binary/boot/grub/config.cfg
+          grep -q "^timeout 50$" iso-builder/binary/isolinux/isolinux.cfg
           echo "=== Verify umu-run inside chroot ==="
           sudo chroot iso-builder/chroot /usr/local/bin/umu-run --version
-          echo "=== Verify MIME defaults ==="
+          echo "=== Verify MIME defaults & COSMIC Files single_click ==="
           cat iso-builder/chroot/usr/share/applications/mimeapps.list
-          echo "=== Verify COSMIC Files single_click ==="
           cat iso-builder/chroot/etc/skel/.config/cosmic/com.system76.CosmicFiles/v1/tab
 
       - name: Run QEMU UEFI boot simulation and record MP4 video
         run: |
-          ISO="${{ github.workspace }}/iso-builder/out/on-your-own-1.2-amd64.iso"
-          VIDEO="${{ github.workspace }}/iso-builder/out/on-your-own-1.2-uefi-simulation.mp4"
+          ISO="${{ github.workspace }}/iso-builder/out/on-your-own-1.2.1-amd64.iso"
+          VIDEO="${{ github.workspace }}/iso-builder/out/on-your-own-1.2.1-uefi-simulation.mp4"
           KVM_FLAG=""
           if [ "${KVM}" = "available" ]; then
             KVM_FLAG="-enable-kvm -cpu host"
@@ -100,68 +106,66 @@ jobs:
       - name: Upload simulation video, logs, and checksums
         uses: actions/upload-artifact@v4
         with:
-          name: on-your-own-1.2-cloud-simulation
+          name: on-your-own-1.2.1-cloud-simulation
           path: |
-            iso-builder/out/on-your-own-1.2-uefi-simulation.mp4
-            iso-builder/out/on-your-own-1.2-amd64.iso.sha256
-            iso-builder/build-1.2.log
+            iso-builder/out/on-your-own-1.2.1-uefi-simulation.mp4
+            iso-builder/out/on-your-own-1.2.1-amd64.iso.sha256
+            iso-builder/build-1.2.1.log
           retention-days: 30
 
-      - name: Split ISO (<2 GiB parts) and publish public GitHub Release v1.2
+      - name: Split ISO (<2 GiB parts) and publish public GitHub Release v1.2.1
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           mkdir -p /tmp/oyo-rel
-          split -b 1900M -d -a 2 iso-builder/out/on-your-own-1.2-amd64.iso /tmp/oyo-rel/on-your-own-1.2-amd64.iso.part-
+          split -b 1900M -d -a 2 iso-builder/out/on-your-own-1.2.1-amd64.iso /tmp/oyo-rel/on-your-own-1.2.1-amd64.iso.part-
           echo "=== Verify recombined SHA-256 ==="
-          ORIG_SHA=$(awk '{print $1}' iso-builder/out/on-your-own-1.2-amd64.iso.sha256)
-          RECOMB_SHA=$(cat /tmp/oyo-rel/on-your-own-1.2-amd64.iso.part-* | sha256sum | awk '{print $1}')
+          ORIG_SHA=$(awk '{print $1}' iso-builder/out/on-your-own-1.2.1-amd64.iso.sha256)
+          RECOMB_SHA=$(cat /tmp/oyo-rel/on-your-own-1.2.1-amd64.iso.part-* | sha256sum | awk '{print $1}')
           echo "Original  : $ORIG_SHA"
           echo "Recombined: $RECOMB_SHA"
           test "$ORIG_SHA" = "$RECOMB_SHA"
-          cp iso-builder/out/on-your-own-1.2-amd64.iso.sha256 /tmp/oyo-rel/
-          cp iso-builder/out/on-your-own-1.2-uefi-simulation.mp4 /tmp/oyo-rel/
+          cp iso-builder/out/on-your-own-1.2.1-amd64.iso.sha256 /tmp/oyo-rel/
+          cp iso-builder/out/on-your-own-1.2.1-uefi-simulation.mp4 /tmp/oyo-rel/
           ls -lh /tmp/oyo-rel/
 
-          PARTS_LIST=$(cd /tmp/oyo-rel && ls on-your-own-1.2-amd64.iso.part-* | tr '\n' ' ')
+          PARTS_LIST=$(cd /tmp/oyo-rel && ls on-your-own-1.2.1-amd64.iso.part-* | tr '\n' ' ')
           cat <<EOF > /tmp/oyo-rel-notes.md
-          # On Your Own Linux 1.2 (amd64)
+          # On Your Own Linux 1.2.1 (amd64)
 
-          A beginner-friendly **Debian Testing (\`forky\`, amd64)** live & installable Linux distro featuring **COSMIC Desktop (\`1.12.0\`)**, **Calamares**, **direct \`.exe\` → Proton launching via \`umu-launcher 1.4.4\`**, **COSMIC Files single-click open**, **Timeshift**, **Déjà Dup**, **UFW**, **Flatpak/Flathub**, and curated daily, programming, gaming, and creative apps.
+          **Bugfix release:** Fixes the black screen / \`xinit: connection to X server lost\` loop on real hardware under \`cosmic-greeter\` (Wayland) and adds a **5-second auto-boot** timeout to both UEFI GRUB and BIOS ISOLINUX menus.
 
-          > **Safety Warning:** Always test in **VirtualBox** or **QEMU** first. Flashing an ISO to a USB drive or running Calamares on a physical disk will **permanently erase all data** on the selected drive.
+          ## What Was Fixed
+          - **Stopped \`live-config 0140-xinit\` from running \`startx\`/X.Org 1.21 under \`/var/lib/cosmic-greeter\`:**
+            - Added \`nox11autologin\` to \`--bootappend-live\` in \`iso-builder/auto/config\`.
+            - Pre-created \`/var/lib/live/config/xinit\` and removed \`/etc/profile.d/zz-live-config_xinit.sh\` in \`0035-security-and-defaults.hook.chroot\`.
+          - **5-second auto-boot:** Added \`set timeout=5\` in \`grub-pc/config.cfg\` and \`timeout 50\` in \`isolinux/isolinux.cfg\`.
 
           ## Public Download & Recombine Instructions
 
           GitHub Releases limits each individual file to **2 GiB**, so the ISO is split into parts (\`${PARTS_LIST}\`) that anyone can download directly without logging in.
 
-          1. Download all \`on-your-own-1.2-amd64.iso.part-*\` files and \`on-your-own-1.2-amd64.iso.sha256\` into one folder.
-          2. Combine them back into a single ISO:
+          1. Download all \`on-your-own-1.2.1-amd64.iso.part-*\` files and \`on-your-own-1.2.1-amd64.iso.sha256\` into one folder.
+          2. Combine them back into one ISO:
              - **Linux / macOS:**
                \`\`\`bash
-               cat on-your-own-1.2-amd64.iso.part-* > on-your-own-1.2-amd64.iso
-               sha256sum -c on-your-own-1.2-amd64.iso.sha256
+               cat on-your-own-1.2.1-amd64.iso.part-* > on-your-own-1.2.1-amd64.iso
+               sha256sum -c on-your-own-1.2.1-amd64.iso.sha256
                \`\`\`
              - **Windows (Command Prompt):**
                \`\`\`cmd
-               copy /b on-your-own-1.2-amd64.iso.part-00 + on-your-own-1.2-amd64.iso.part-01 + on-your-own-1.2-amd64.iso.part-02 on-your-own-1.2-amd64.iso
-               certutil -hashfile on-your-own-1.2-amd64.iso SHA256
+               copy /b on-your-own-1.2.1-amd64.iso.part-00 + on-your-own-1.2.1-amd64.iso.part-01 + on-your-own-1.2.1-amd64.iso.part-02 on-your-own-1.2.1-amd64.iso
+               certutil -hashfile on-your-own-1.2.1-amd64.iso SHA256
                \`\`\`
-               *(Drop \`+ part-02\` if only \`part-00\` and \`part-01\` exist.)*
           3. Expected SHA-256: \`${ORIG_SHA}\`
           4. Live credentials: username **\`user\`**, password **\`live\`**.
 
-          ## New in 1.2
-          - **Direct \`.exe\` → Proton (\`umu-launcher 1.4.4\` zipapp for Python 3.14):** Click any Windows \`.exe\` to launch directly with no chooser and no Steam client required.
-          - Works from any folder or USB drive (including spaces), runs from the \`.exe\`'s folder, creates a separate Proton prefix per \`.exe\`, refuses to run as root, shows first-run & error notifications, and saves logs to \`~/.local/state/on-your-own/exe-launcher/\`.
-          - **COSMIC Files single-click open** enabled by default (\`com.system76.CosmicFiles/v1/tab\`).
-          - Built & simulated on GitHub Actions: see \`on-your-own-1.2-uefi-simulation.mp4\` attached below.
+          > **Safety Warning:** Always test in **VirtualBox** or **QEMU** first. Only running Calamares or formatting a USB drive erases data.
           EOF
 
-          # Remove existing v1.2 release if re-running workflow
-          gh release delete v1.2 --yes --cleanup-tag 2>/dev/null || true
-          gh release create v1.2 \
-            --title "On Your Own Linux 1.2 (amd64)" \
+          gh release delete v1.2.1 --yes --cleanup-tag 2>/dev/null || true
+          gh release create v1.2.1 \
+            --title "On Your Own Linux 1.2.1 (amd64)" \
             --notes-file /tmp/oyo-rel-notes.md \
             --target "${{ github.sha }}" \
             /tmp/oyo-rel/*

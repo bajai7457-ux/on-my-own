@@ -15,6 +15,12 @@ if command -v ufw >/dev/null 2>&1; then
     systemctl enable ufw.service || true
 fi
 
+# Disable live-config 0140-xinit so it never runs startx/X.Org in a loop on tty1
+# (live-config does not recognize cosmic-greeter/greetd as a display manager).
+mkdir -p /var/lib/live/config
+touch /var/lib/live/config/xinit
+rm -f /etc/profile.d/zz-live-config_xinit.sh
+
 # Ensure Podman works cleanly rootless for new users
 if command -v podman >/dev/null 2>&1; then
     systemctl enable podman.socket || true

@@ -1,15 +1,24 @@
-# On Your Own Linux 1.2
+# On Your Own Linux 1.2.1
 
 A custom, beginner-friendly, all-round **Debian Testing (`forky`, amd64)** live & installable Linux distribution featuring the **COSMIC desktop (`1.12.0`)**, **direct Windows `.exe` → Proton launching (`umu-launcher 1.4.4`)**, and **`live-build`**.
 
-> **Public Download (no login required):** [GitHub Releases — Latest (`v1.2`)](https://github.com/bajai7457-ux/on-my-own/releases/latest)
-> *(Because GitHub Releases limits individual files to 2 GiB, download all `on-your-own-1.2-amd64.iso.part-*` files + `.sha256` and combine them using the instructions on the Release page.)*
+> **Public Download (no login required):** [GitHub Releases — Latest (`v1.2.1`)](https://github.com/bajai7457-ux/on-my-own/releases/latest)
+> *(Because GitHub Releases limits individual files to 2 GiB, download all `on-your-own-1.2.1-amd64.iso.part-*` files + `.sha256` and combine them using the instructions on the Release page.)*
 
 > **Safety Warning:** Always test newly built `.iso` images inside **QEMU** or **VirtualBox** first. Flashing an ISO to a USB drive or running the Calamares installer on a physical disk will **permanently erase all data** on the selected drive.
 
 ---
 
-## Direct `.exe` → Proton Launching (New in 1.2)
+## Fixed in 1.2.1
+
+- **Fixed black screen / `xinit: connection to X server lost` loop under `cosmic-greeter` (Wayland):** Debian `live-config`'s `0140-xinit` script only skips X11 autostart for traditional display managers (`gdm3`, `sddm`, `kdm`, `lightdm`, `lxdm`, `nodm`, `slim`), not `cosmic-greeter`/`greetd`. Added `nox11autologin` to `--bootappend-live` in `iso-builder/auto/config`, and pre-created `/var/lib/live/config/xinit` (removing `/etc/profile.d/zz-live-config_xinit.sh`) in `0035-security-and-defaults.hook.chroot`.
+- **5-second auto-boot timeout:** Configured `set timeout=5` in `iso-builder/config/bootloaders/grub-pc/config.cfg` (UEFI GRUB) and `timeout 50` in `iso-builder/config/bootloaders/isolinux/isolinux.cfg` (BIOS ISOLINUX).
+
+*Workaround if booting an older `v1.2` USB:* highlight **On Your Own Live (amd64)** in GRUB, press `e`, append `nox11autologin` to the `linux` line, and press `Ctrl+X`.
+
+---
+
+## Direct `.exe` → Proton Launching (Added in 1.2)
 
 Clicking any Windows `.exe` file in **COSMIC Files** (single-click opening enabled by default!) launches it directly with Proton via **`umu-launcher 1.4.4` (`umu-run`)**—no chooser dialog and no Steam client required:
 
@@ -59,11 +68,11 @@ xdg-mime query default application/x-ms-dos-executable
 ## Automated Cloud Build, Video Simulation & Public Release
 
 [`.github/workflows/build-and-simulate.yml`](.github/workflows/build-and-simulate.yml) automatically:
-1. Builds `on-your-own-1.2-amd64.iso` inside `Dockerfile.builder` (`Debian Testing / forky`)
-2. Checks build errors, `< 4 GiB` SquashFS limit, `umu-run --version`, MIME defaults, and COSMIC Files `single_click`
+1. Builds `on-your-own-1.2.1-amd64.iso` inside `Dockerfile.builder` (`Debian Testing / forky`)
+2. Checks build errors, `< 4 GiB` SquashFS limit, `nox11autologin` / `0140-xinit` fix, 5-second GRUB & ISOLINUX timeouts, `umu-run --version`, MIME defaults, and COSMIC Files `single_click`
 3. Records a **KVM-accelerated QEMU UEFI simulation MP4 video**
 4. Uploads the video, checksum, and build log as workflow artifacts
-5. Splits the ISO into `< 2 GiB` parts, verifies recombined SHA-256, and publishes a **public GitHub Release `v1.2`** accessible to everyone with no login required
+5. Splits the ISO into `< 2 GiB` parts, verifies recombined SHA-256, and publishes a **public GitHub Release `v1.2.1`** accessible to everyone with no login required
 
 ---
 
@@ -72,7 +81,7 @@ xdg-mime query default application/x-ms-dos-executable
 ```bash
 docker build -t oyo-builder:forky -f Dockerfile.builder .
 docker run --rm --privileged -v "$(pwd)/iso-builder:/work" oyo-builder:forky \
-  sh -c 'lb clean && lb config && lb build 2>&1 | tee build-1.2.log'
+  sh -c 'lb clean && lb config && lb build 2>&1 | tee build-1.2.1.log'
 ```
 
 ## Updates & Security Fixes
