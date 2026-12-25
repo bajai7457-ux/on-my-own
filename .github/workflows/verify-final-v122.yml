@@ -77,11 +77,17 @@ jobs:
           pkill -9 cosmic-settings 2>/dev/null || true
           sleep 1.5
 
-          # --- 4c: VLC Media Player ---
+          # --- 4c: VLC Media Player (default + software decode check if needed) ---
           vlc --no-video-title-show --loop "$HOME/Videos/sample.mp4" >/tmp/vlc.log 2>&1 &
-          sleep 14
-          log "SNAP|f4_vlc"
-          sudo sh -c "{ echo '===VLC_CHECK==='; pgrep -a vlc || echo VLC_NOT_RUNNING; tail -n 20 /tmp/vlc.log; } > /dev/ttyS0"
+          sleep 20
+          log "SNAP|f4_vlc_default"
+          sudo sh -c "{ echo '===VLC_DEFAULT==='; pgrep -a vlc || echo VLC_NOT_RUNNING; tail -n 20 /tmp/vlc.log; } > /dev/ttyS0"
+          pkill -9 vlc 2>/dev/null || true
+          sleep 1.5
+          vlc --no-video-title-show --avcodec-hw=none --vout=x11 --loop "$HOME/Videos/sample.mp4" >/tmp/vlc_sw.log 2>&1 &
+          sleep 16
+          log "SNAP|f4_vlc_sw"
+          sudo sh -c "{ echo '===VLC_SW==='; pgrep -a vlc || echo VLC_SW_NOT_RUNNING; tail -n 20 /tmp/vlc_sw.log; } > /dev/ttyS0"
           pkill -9 vlc 2>/dev/null || true
           sleep 1.5
 
@@ -90,7 +96,7 @@ jobs:
           cosmic-files >/dev/null 2>&1 &
           sleep 4
           log "ACT|files_gui"
-          sleep 28
+          sleep 30
           pkill -9 cosmic-files 2>/dev/null || true
           sleep 1
           sudo sh -c "{
@@ -112,7 +118,7 @@ jobs:
             calamares >/tmp/cal_full.log 2>&1 &
           sleep 7
           log "ACT|cal_drive"
-          sleep 42
+          sleep 45
           log "STEP2_WAITING"
           for i in $(seq 1 90); do
             if ! pgrep -x calamares >/dev/null 2>&1; then
@@ -287,8 +293,8 @@ jobs:
                   ACT\|dock_open)
                     if ! echo "$SEEN" | grep -q ":dock_open:"; then
                       SEEN="${SEEN}:dock_open:"
-                      $CTL click 1415 520; sleep 0.8
-                      $CTL click 1400 563  # Click "Left" in Position dropdown!
+                      $CTL click 1415 485; sleep 1.0
+                      $CTL click 1400 528; sleep 1.0
                     fi ;;
                   ACT\|files_gui)
                     if ! echo "$SEEN" | grep -q ":files_gui:"; then
@@ -300,11 +306,11 @@ jobs:
                       $CTL key ctrl-a; $CTL type 'oyo-gui-renamed' ret 0.035; sleep 1.5
                       $CTL dump "$OUT/f5_2_renamed.ppm"
                       $CTL key ctrl-x; sleep 1
-                      $CTL click 530 286; sleep 1.5  # Documents sidebar
-                      $CTL key ctrl-v; sleep 1.8
+                      $CTL click 590 336; sleep 1.8  # Exact Documents sidebar!
+                      $CTL key ctrl-v; sleep 2.0
                       $CTL dump "$OUT/f5_3_moved.ppm"
-                      $CTL click 850 307; sleep 0.8  # oyo-gui-renamed row 2
-                      $CTL key delete; sleep 1.5
+                      $CTL click 950 375; sleep 0.8  # Exact row 2 (oyo-gui-renamed below demo-doc.txt)!
+                      $CTL key delete; sleep 1.8
                       $CTL dump "$OUT/f5_4_deleted.ppm"
                     fi ;;
                   ACT\|cal_drive)
@@ -314,7 +320,8 @@ jobs:
                       $CTL key alt-n; sleep 3
                       $CTL key alt-n; sleep 3
                       $CTL key alt-n; sleep 4
-                      $CTL click 655 268; sleep 1.5  # Erase disk on /dev/vdb
+                      $CTL click 703 300; sleep 0.8  # Exact Erase disk radio!
+                      $CTL click 900 300; sleep 1.2  # Erase disk label backup click
                       $CTL dump "$OUT/f2_cal_2_partition.ppm"
                       $CTL key alt-n; sleep 3
                       $CTL dump "$OUT/f2_cal_3_users_blank.ppm"
@@ -326,9 +333,9 @@ jobs:
                       $CTL dump "$OUT/f2_cal_4_users_filled.ppm"
                       $CTL key alt-n; sleep 3
                       $CTL dump "$OUT/f2_cal_5_summary.ppm"
-                      $CTL click 1328 767; sleep 2.5  # Install
+                      $CTL click 1375 800; sleep 2.5  # Exact Install button!
                       $CTL dump "$OUT/f2_cal_6_confirm.ppm"
-                      $CTL click "$CAL_CX" "$CAL_CY"; sleep 3  # Confirm Install now
+                      $CTL click 1100 580; sleep 3  # Confirm Install now
                       $CTL dump "$OUT/f2_cal_7_installing.ppm"
                     fi ;;
                   SNAP\|*)
