@@ -1,0 +1,546 @@
+name: Full Verification Suite for On Your Own v1.2.3
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        required: false
+        default: "v1.2.3"
+
+permissions:
+  contents: read
+
+jobs:
+  verify-v123:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+
+    steps:
+      - name: Free disk space & verify KVM
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          if [ -e /dev/kvm ]; then
+            echo "KVM=available" >> "$GITHUB_ENV"
+            sudo chmod 666 /dev/kvm
+          else
+            echo "KVM=unavailable" >> "$GITHUB_ENV"
+          fi
+
+      - name: Install QEMU, OVMF, mingw-w64, ImageMagick & ffmpeg
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq qemu-system-x86 ovmf mingw-w64 imagemagick ffmpeg
+
+      - name: Download & recombine v1.2.3 ISO
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ inputs.release_tag || 'v1.2.3' }}
+        run: |
+          mkdir -p /tmp/v3/dl /tmp/v3/out /tmp/v3/assets
+          gh release download "$TAG" -R "${{ github.repository }}" -D /tmp/v3/dl --pattern "*.iso.*"
+          SHA_FILE=$(ls /tmp/v3/dl/*.iso.sha256 | head -n1)
+          ISO_NAME=$(awk '{print $2}' "$SHA_FILE")
+          echo "ISO_NAME=$ISO_NAME" >> "$GITHUB_ENV"
+          cat /tmp/v3/dl/${ISO_NAME}.part-* > "/tmp/v3/${ISO_NAME}"
+          (cd /tmp/v3 && cp "$SHA_FILE" . && sha256sum -c "$(basename "$SHA_FILE")")
+          rm -rf /tmp/v3/dl
+
+      - name: Build safe 32-bit/64-bit test EXEs, sample video, guest runner & empty 25 GiB disk
+        run: |
+          cat <<'CEOF' > /tmp/v3/assets/hello64.c
+          #include <windows.h>
+          int WINAPI WinMain(HINSTANCE h, HINSTANCE p, LPSTR c, int s) {
+              DWORD w = 0;
+              HANDLE f = CreateFileA("oyo64_ok.txt", GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+              if (f != INVALID_HANDLE_VALUE) {
+                  const char *msg = "OYO_PROTON_64BIT_OK\n";
+                  WriteFile(f, msg, lstrlenA(msg), &w, NULL);
+                  CloseHandle(f);
+              }
+              return 0;
+          }
+          CEOF
+          cat <<'CEOF' > /tmp/v3/assets/hello32.c
+          #include <windows.h>
+          int WINAPI WinMain(HINSTANCE h, HINSTANCE p, LPSTR c, int s) {
+              DWORD w = 0;
+              HANDLE f = CreateFileA("oyo32_ok.txt", GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+              if (f != INVALID_HANDLE_VALUE) {
+                  const char *msg = "OYO_PROTON_32BIT_OK\n";
+                  WriteFile(f, msg, lstrlenA(msg), &w, NULL);
+                  CloseHandle(f);
+              }
+              return 0;
+          }
+          CEOF
+          x86_64-w64-mingw32-gcc -O2 -mwindows /tmp/v3/assets/hello64.c -o /tmp/v3/assets/hello64.exe
+          i686-w64-mingw32-gcc -O2 -mwindows /tmp/v3/assets/hello32.c -o /tmp/v3/assets/hello32.exe
+          file /tmp/v3/assets/hello64.exe /tmp/v3/assets/hello32.exe
+
+          ffmpeg -y -loglevel error \
+            -f lavfi -i "testsrc2=duration=20:size=1280x720:rate=30" \
+            -f lavfi -i "sine=frequency=440:duration=20" \
+            -c:v libx264 -pix_fmt yuv420p -c:a aac -shortest \
+            /tmp/v3/assets/sample.mp4
+
+          echo "On Your Own 1.2.3 LibreOffice GTK3 Verification Document" > /tmp/v3/assets/demo-doc.txt
+
+          cat <<'EOF' > /tmp/v3/assets/run_v3.sh
+          #!/usr/bin/env bash
+          set -uo pipefail
+          log() { sudo sh -c "printf '%s\n' '$1' > /dev/ttyS0"; }
+          mkdir -p "$HOME/Videos" "$HOME/Documents" "$HOME/Desktop/Test 64 Bit" "$HOME/Desktop/Test 32 Bit"
+          cp /mnt/sample.mp4 "$HOME/Videos/sample.mp4"
+          cp /mnt/demo-doc.txt "$HOME/Documents/demo-doc.txt"
+          cp /mnt/hello64.exe "$HOME/Desktop/Test 64 Bit/hello64.exe"
+          cp /mnt/hello32.exe "$HOME/Desktop/Test 32 Bit/hello32.exe"
+
+          # --- System & Branding Checks ---
+          sudo sh -c "{
+            echo '===OS_RELEASE==='
+            cat /etc/os-release
+            echo '===USER_GECOS==='
+            getent passwd user
+            echo '===GREETER_BG_CFG==='
+            ls -la /var/lib/cosmic-greeter/.config/cosmic/com.system76.CosmicBackground/v1/all 2>&1
+            cat /var/lib/cosmic-greeter/.config/cosmic/com.system76.CosmicBackground/v1/all 2>&1
+            echo '===SECUREBOOT_CHECK==='
+            ls -la /usr/lib/shim 2>&1 || true
+            dpkg-query -W -f='\${Package} \${Status}\n' shim-signed grub-efi-amd64-signed 2>&1 || true
+            echo '===GPU_DRI_CHECK==='
+            ls -la /dev/dri/ 2>&1
+            for c in /sys/class/drm/card*; do [ -e \"\$c/device/driver\" ] && echo \"\$c -> \$(basename \$(readlink -f \$c/device/driver))\"; done
+            echo '===DRI3_CHECK==='
+            xdpyinfo -queryExtensions 2>&1 | grep -i dri || echo NO_DRI_EXT
+            glxinfo -B 2>&1 | head -n 25 || true
+            echo '===LIBREOFFICE_GTK3==='
+            dpkg-query -W -f='\${Package} \${Version} \${Status}\n' libreoffice-gtk3 2>&1
+            echo '===UFW_STATUS==='
+            ufw status 2>&1
+            echo '===GAMEID_CHECK==='
+            grep 'GAMEID=' /usr/local/bin/oyo-run-exe
+          } > /dev/ttyS0"
+
+          # --- Test 4a: Firefox ESR ---
+          firefox-esr >/tmp/ff.log 2>&1 &
+          sleep 13
+          log "SNAP|v3_firefox"
+          pkill -9 firefox-esr 2>/dev/null || pkill -9 firefox 2>/dev/null || true
+          sleep 1
+
+          # --- Test 4b: LibreOffice Writer GTK3 ---
+          libreoffice --norestore --writer "$HOME/Documents/demo-doc.txt" >/tmp/lo.log 2>&1 &
+          sleep 14
+          log "SNAP|v3_libreoffice_gtk3"
+          sudo sh -c "{ echo '===LO_GTK3_MAPS==='; grep -m 3 vclplug /proc/\$(pgrep -f soffice.bin | head -n1)/maps 2>/dev/null || echo NO_SOFFICE; } > /dev/ttyS0"
+          pkill -9 soffice.bin 2>/dev/null || true
+          sleep 1
+
+          # --- Test 2: Conditional VLC launcher (oyo-vlc-launch) ---
+          /usr/local/bin/oyo-vlc-launch --no-video-title-show --loop "$HOME/Videos/sample.mp4" >/tmp/vlc_wrap.log 2>&1 &
+          sleep 14
+          log "SNAP|v3_vlc_launcher"
+          sudo sh -c "{ echo '===VLC_LAUNCHER==='; pgrep -a vlc || echo VLC_NOT_RUNNING; tail -n 20 /tmp/vlc_wrap.log; } > /dev/ttyS0"
+          pkill -9 vlc 2>/dev/null || true
+          sleep 1
+
+          # --- Test 3: Dock Position Bottom -> Left via Settings UI ---
+          sudo sh -c "{ echo '===DOCK_ANCHOR_BEFORE==='; cat '$HOME/.config/cosmic/com.system76.CosmicPanel.Dock/v1/anchor' 2>/dev/null || echo DEFAULT; } > /dev/ttyS0"
+          cosmic-settings dock >/tmp/dock.log 2>&1 &
+          sleep 5
+          log "ACT|dock_move"
+          sleep 12
+          sudo sh -c "{ echo '===DOCK_ANCHOR_AFTER==='; cat '$HOME/.config/cosmic/com.system76.CosmicPanel.Dock/v1/anchor' 2>/dev/null || echo DEFAULT; } > /dev/ttyS0"
+          pkill -9 cosmic-settings 2>/dev/null || true
+          sleep 1
+
+          # --- Test 4: Proton 64-bit & 32-bit regression check ---
+          echo "Running 64-bit .exe..."
+          /usr/local/bin/oyo-run-exe "$HOME/Desktop/Test 64 Bit/hello64.exe" >/tmp/p64.log 2>&1
+          RC64=$?
+          echo "Running 32-bit .exe..."
+          /usr/local/bin/oyo-run-exe "$HOME/Desktop/Test 32 Bit/hello32.exe" >/tmp/p32.log 2>&1
+          RC32=$?
+          sudo sh -c "{
+            echo '===PROTON_RESULTS==='
+            echo \"RC64=$RC64\"
+            cat '$HOME/Desktop/Test 64 Bit/oyo64_ok.txt' 2>&1 || echo MISSING_64
+            echo \"RC32=$RC32\"
+            cat '$HOME/Desktop/Test 32 Bit/oyo32_ok.txt' 2>&1 || echo MISSING_32
+            echo '===PREFIXES==='
+            ls -la '$HOME/.local/share/oyo-exe-prefixes/' 2>&1
+            echo '===P64_TAIL==='
+            tail -n 15 /tmp/p64.log
+            echo '===P32_TAIL==='
+            tail -n 15 /tmp/p32.log
+          } > /dev/ttyS0"
+
+          # --- Test 1: Full Calamares Install to empty 25 GiB /dev/vdb ---
+          export QT_AUTO_SCREEN_SCALE_FACTOR=1
+          xhost +si:localuser:root >/dev/null 2>&1 || true
+          sudo mv /etc/fstab /etc/fstab.orig.calamares 2>/dev/null || true
+          sudo -E env DISPLAY="${DISPLAY:-:0}" WAYLAND_DISPLAY="${WAYLAND_DISPLAY:-wayland-1}" XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/1000}" \
+            calamares >/tmp/cal_full.log 2>&1 &
+          sleep 7
+          log "ACT|cal_drive"
+          sleep 50
+          for i in $(seq 1 90); do
+            if ! pgrep -x calamares >/dev/null 2>&1; then
+              log "CAL_EXITED_AT_$i"
+              break
+            fi
+            if [ $((i % 6)) -eq 0 ]; then
+              log "SNAP|v3_cal_prog_${i}"
+            fi
+            sleep 10
+          done
+          log "SNAP|v3_cal_end"
+          pkill -9 calamares 2>/dev/null || true
+          sleep 2
+
+          # Inspect the installed ESP & root BEFORE rebooting!
+          sudo sh -c "{
+            echo '===CAL_LOG_BOOTLOADER==='
+            grep -iE 'grub|efi|fallback|removable|bootloader|error|exception|traceback' /tmp/cal_full.log 2>&1 | tail -n 80
+            echo '===LSBLK_AFTER==='
+            lsblk -f
+            mkdir -p /tmp/chk_esp /tmp/chk_root
+            mount -o ro /dev/vdb1 /tmp/chk_esp 2>&1 || true
+            mount -o ro /dev/vdb2 /tmp/chk_root 2>&1 || true
+            echo '===ESP_TREE==='
+            find /tmp/chk_esp -ls 2>&1
+            echo '===EFI_BOOT_GRUB_CFG==='
+            cat /tmp/chk_esp/EFI/BOOT/grub.cfg 2>&1 || echo MISSING_EFI_BOOT_GRUB_CFG
+            echo '===EFI_OYO_GRUB_CFG==='
+            cat /tmp/chk_esp/EFI/OnYourOwn/grub.cfg 2>&1 || echo MISSING_EFI_OYO_GRUB_CFG
+            echo '===ROOT_BOOT_GRUB_CFG_HEAD==='
+            head -n 35 /tmp/chk_root/boot/grub/grub.cfg 2>&1 || echo MISSING_ROOT_GRUB_CFG
+            echo '===EFIBOOTMGR==='
+            efibootmgr -v 2>&1 || true
+            umount /tmp/chk_esp /tmp/chk_root 2>/dev/null || true
+            echo '===READY_REBOOT==='
+          } > /dev/ttyS0"
+          sleep 2
+          sudo poweroff
+          EOF
+          chmod 0755 /tmp/v3/assets/run_v3.sh
+
+          truncate -s 32M /tmp/v3/assets.img
+          mkfs.ext4 -q -F -L oyov3 /tmp/v3/assets.img
+          mkdir -p /tmp/v3/mnt
+          sudo mount -o loop /tmp/v3/assets.img /tmp/v3/mnt
+          sudo cp /tmp/v3/assets/hello64.exe /tmp/v3/assets/hello32.exe /tmp/v3/assets/sample.mp4 /tmp/v3/assets/demo-doc.txt /tmp/v3/assets/run_v3.sh /tmp/v3/mnt/
+          sudo chmod 0755 /tmp/v3/mnt/run_v3.sh
+          sudo umount /tmp/v3/mnt
+          qemu-img create -f qcow2 /tmp/v3/install-target.qcow2 25G
+
+      - name: Write QMP/monitor helper
+        run: |
+          cat <<'PYEOF' > /tmp/v3/qctl.py
+          import json, socket, sys, time
+          MON, QMP = "/tmp/v3/mon.sock", "/tmp/v3/qmp.sock"
+          KEYMAP = {
+              " ": "spc", "\n": "ret", "-": "minus", "_": "shift-minus",
+              ".": "dot", "/": "slash", ":": "shift-semicolon", ";": "semicolon",
+              "=": "equal", ">": "shift-dot", "<": "shift-comma", "'": "apostrophe",
+              '"': "shift-apostrophe", ",": "comma", "\\": "backslash",
+              "|": "shift-backslash", "&": "shift-7", "$": "shift-4",
+              "~": "shift-grave_accent", "+": "shift-equal", "(": "shift-9",
+              ")": "shift-0", "[": "bracket_left", "]": "bracket_right",
+              "{": "shift-bracket_left", "}": "shift-bracket_right",
+              "!": "shift-1", "@": "shift-2", "#": "shift-3", "%": "shift-5",
+              "^": "shift-6", "*": "shift-8", "?": "shift-slash", "`": "grave_accent",
+          }
+          def mon_cmd(line, wait=0.12):
+              for _ in range(8):
+                  try:
+                      s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                      s.settimeout(10); s.connect(MON)
+                      try: s.recv(4096)
+                      except Exception: pass
+                      s.sendall((line + "\n").encode()); time.sleep(wait)
+                      try: s.recv(4096)
+                      except Exception: pass
+                      s.close(); return
+                  except Exception as e:
+                      last = e; time.sleep(0.4)
+              raise last
+          def qmp_click(x, y, button="left", w=1920, h=1080):
+              ax = int(round(x * 32767 / (w - 1)))
+              ay = int(round(y * 32767 / (h - 1)))
+              s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+              s.settimeout(10); s.connect(QMP); f = s.makefile("rwb")
+              f.readline(); f.write(b'{"execute":"qmp_capabilities"}\n'); f.flush(); f.readline()
+              def send(ev):
+                  f.write((json.dumps({"execute":"input-send-event","arguments":{"events":ev}})+"\n").encode())
+                  f.flush(); f.readline()
+              send([{"type":"abs","data":{"axis":"x","value":ax}},{"type":"abs","data":{"axis":"y","value":ay}}])
+              time.sleep(0.2)
+              send([{"type":"btn","data":{"down":True,"button":button}}])
+              time.sleep(0.1)
+              send([{"type":"btn","data":{"down":False,"button":button}}])
+              time.sleep(0.2); f.close(); s.close()
+          def type_str(text, delay=0.04):
+              for ch in text:
+                  if ch in KEYMAP: k = KEYMAP[ch]
+                  elif ch.isupper(): k = "shift-" + ch.lower()
+                  else: k = ch
+                  mon_cmd(f"sendkey {k}", wait=delay)
+          def ppm_stats(path):
+              with open(path, "rb") as f: raw = f.read()
+              pos = 0; header = []
+              while len(header) < 3:
+                  nl = raw.index(b"\n", pos); tok = raw[pos:nl].strip(); pos = nl + 1
+                  if not tok.startswith(b"#"): header.append(tok)
+              w, h = map(int, header[1].split()); data = raw[pos:]
+              def px(x, y):
+                  i = (y * w + x) * 3; return (data[i], data[i+1], data[i+2])
+              # sample center & background brightness
+              non_black = 0; total = 0
+              for yy in range(0, h, 30):
+                  for xx in range(0, w, 40):
+                      r, g, b = px(xx, yy); total += 1
+                      if r + g + b > 35: non_black += 1
+              return w, h, px(100, 100), px(200, 800), px(960, 15), px(960, 540), (non_black / max(1, total))
+          mode = sys.argv[1]
+          if mode == "dump": mon_cmd(f"screendump {sys.argv[2]}", wait=0.7)
+          elif mode == "key": mon_cmd(f"sendkey {sys.argv[2]}", wait=0.25)
+          elif mode == "click": qmp_click(int(sys.argv[2]), int(sys.argv[3]), sys.argv[4] if len(sys.argv)>4 else "left")
+          elif mode == "type":
+              delay = float(sys.argv[4]) if len(sys.argv) > 4 else 0.04
+              type_str(sys.argv[2], delay=delay)
+              if len(sys.argv) > 3 and sys.argv[3] == "ret": mon_cmd("sendkey ret", wait=0.25)
+          elif mode == "wait_greeter":
+              tmp = "/tmp/v3/probe.ppm"
+              for s in range(int(sys.argv[2])):
+                  mon_cmd(f"screendump {tmp}", wait=0.4)
+                  try:
+                      w, h, p1, p2, pt, pc, nb = ppm_stats(tmp)
+                      # Match either custom dark-blue wallpaper OR stock purple COSMIC greeter, with top bar rendered
+                      blue_theme = (p1[2] > p1[0] + 10 and p1[2] > p1[1] and nb > 0.65 and s >= 8)
+                      purple_theme = (p1[0] > p1[1] + 6 and p1[2] > p1[1] + 6 and pt[0] > pt[1] + 6)
+                      if w >= 1280 and (purple_theme or blue_theme) and (pt[0] + pt[1] + pt[2] < 240):
+                          print(f"GREETER_OK at {s} p1={p1} pt={pt} nb={nb:.2f}", flush=True); sys.exit(0)
+                  except Exception: pass
+                  time.sleep(1.5)
+              sys.exit(1)
+          elif mode == "wait_desktop":
+              tmp = "/tmp/v3/probe.ppm"
+              for s in range(int(sys.argv[2])):
+                  mon_cmd(f"screendump {tmp}", wait=0.4)
+                  try:
+                      w, h, p1, p2, pt, pc, nb = ppm_stats(tmp)
+                      if w >= 1280 and p1[2] > p1[1] > p1[0] and p2[1] > p2[0] + 20 and p2[2] > p2[0] + 30:
+                          print(f"DESKTOP_OK at {s} p1={p1} p2={p2}", flush=True); sys.exit(0)
+                  except Exception: pass
+                  time.sleep(1.5)
+              sys.exit(1)
+          elif mode == "click_dock_opt":
+              tmp = "/tmp/v3/dock_find.ppm"
+              mon_cmd(f"screendump {tmp}", wait=0.5)
+              with open(tmp, "rb") as f: raw = f.read()
+              pos = 0; hdr = []
+              while len(hdr) < 3:
+                  nl = raw.index(b"\n", pos); t = raw[pos:nl].strip(); pos = nl + 1
+                  if not t.startswith(b"#"): hdr.append(t)
+              dw, dh = map(int, hdr[1].split()); data = raw[pos:]
+              def dpx(x, y):
+                  i = (y * dw + x) * 3; return (data[i], data[i+1], data[i+2])
+              def is_cyan(x, y):
+                  r, g, b = dpx(x, y); return b > 170 and g > 140 and r < 140 and (b - r) > 60
+              xs = [x for x in range(dw) if is_cyan(x, dh // 2)]
+              ys = [y for y in range(dh) if is_cyan(dw // 2, y)]
+              if xs and ys:
+                  wx2, wy1 = max(xs), min(ys)
+              else:
+                  wx2, wy1 = 1522, 183
+              dx, dy = int(sys.argv[2]), int(sys.argv[3])
+              tx, ty = wx2 - dx, wy1 + dy
+              print(f"DOCK_CLICK target=({tx},{ty}) from border ({wx2},{wy1})", flush=True)
+              qmp_click(tx, ty)
+          elif mode == "quit": mon_cmd("quit", wait=0.4)
+          PYEOF
+
+      - name: Run GRUB -vga std check, full Live regression suite, Calamares install & Fresh-UEFI-vars reboot
+        run: |
+          ISO="/tmp/v3/${ISO_NAME}"
+          OUT="/tmp/v3/out"
+          CTL="python3 /tmp/v3/qctl.py"
+          KVM_FLAG=""
+          [ "${KVM}" = "available" ] && KVM_FLAG="-enable-kvm -cpu host"
+
+          # === SESSION 0: Quick UEFI -vga std GRUB warning check ===
+          SERIAL_STD="$OUT/serial_std.log"
+          : > "$SERIAL_STD"
+          rm -f /tmp/v3/mon.sock /tmp/v3/qmp.sock
+          qemu-system-x86_64 $KVM_FLAG -m 2048 -smp 2 -vga std \
+            -bios /usr/share/ovmf/OVMF.fd \
+            -cdrom "$ISO" -boot d \
+            -display none -serial file:"$SERIAL_STD" \
+            -monitor unix:/tmp/v3/mon.sock,server,nowait \
+            -qmp unix:/tmp/v3/qmp.sock,server,nowait \
+            -no-reboot 2>"$OUT/qemu_std.err" &
+          QPID0=$!
+          for i in $(seq 1 20); do [ -S /tmp/v3/mon.sock ] && break; sleep 1; done
+          sleep 4; $CTL dump "$OUT/v3_std_grub_4s.ppm"
+          sleep 14; $CTL dump "$OUT/v3_std_after_autoboot_18s.ppm"
+          $CTL quit 2>/dev/null || true
+          wait "$QPID0" 2>/dev/null || true
+
+          # === SESSION A: Live v1.2.3 ISO (Greeter, Welcome, Apps, VLC, Dock, Proton, Calamares) ===
+          SERIAL="$OUT/serial_live.log"
+          : > "$SERIAL"
+          rm -f /tmp/v3/mon.sock /tmp/v3/qmp.sock
+          qemu-system-x86_64 $KVM_FLAG -m 8192 -smp 4 \
+            -device virtio-vga,xres=1920,yres=1080 \
+            -bios /usr/share/ovmf/OVMF.fd \
+            -cdrom "$ISO" -boot d \
+            -drive file=/tmp/v3/assets.img,format=raw,if=virtio,readonly=on \
+            -drive file=/tmp/v3/install-target.qcow2,format=qcow2,if=virtio \
+            -audiodev none,id=snd0 -device ich9-intel-hda -device hda-duplex,audiodev=snd0 \
+            -usb -device usb-tablet \
+            -display none \
+            -serial file:"$SERIAL" \
+            -monitor unix:/tmp/v3/mon.sock,server,nowait \
+            -qmp unix:/tmp/v3/qmp.sock,server,nowait \
+            -no-reboot 2>"$OUT/qemu_live.err" &
+          QPID=$!
+
+          for i in $(seq 1 25); do [ -S /tmp/v3/mon.sock ] && [ -S /tmp/v3/qmp.sock ] && break; sleep 1; done
+          sleep 30
+          $CTL wait_greeter 100 || true
+          sleep 5
+          $CTL dump "$OUT/v3_greeter.ppm"
+          $CTL type "live" ret 0.12
+          if ! $CTL wait_desktop 30; then
+            $CTL key ctrl-a; $CTL key backspace; $CTL type "live" ret 0.12
+            $CTL wait_desktop 30 || true
+          fi
+          sleep 10
+          $CTL dump "$OUT/v3_welcome_desktop.ppm"
+          $CTL key alt-f4; sleep 1.5
+          $CTL key meta_l-t; sleep 2.5
+          $CTL type 'sudo mount -o ro /dev/vda /mnt && /mnt/run_v3.sh' ret 0.025
+
+          SEEN=""
+          for tick in $(seq 1 1200); do
+            if [ -f "$SERIAL" ]; then
+              while IFS= read -r line; do
+                line="${line%$'\r'}"
+                case "$line" in
+                  ACT\|dock_move)
+                    if ! echo "$SEEN" | grep -q ":dock_move:"; then
+                      SEEN="${SEEN}:dock_move:"
+                      $CTL dump "$OUT/v3_dock_before.ppm"
+                      $CTL click_dock_opt 107 339; sleep 1.2
+                      $CTL dump "$OUT/v3_dock_dropdown.ppm"
+                      $CTL click_dock_opt 107 380; sleep 2.0
+                      $CTL dump "$OUT/v3_dock_after.ppm"
+                    fi ;;
+                  ACT\|cal_drive)
+                    if ! echo "$SEEN" | grep -q ":cal_drive:"; then
+                      SEEN="${SEEN}:cal_drive:"
+                      $CTL dump "$OUT/v3_cal_1_welcome.ppm"
+                      $CTL key alt-n; sleep 3
+                      $CTL key alt-n; sleep 3
+                      $CTL key alt-n; sleep 4
+                      $CTL click 655 268; sleep 0.6
+                      $CTL click 703 300; sleep 0.6
+                      $CTL click 900 300; sleep 1.0
+                      $CTL dump "$OUT/v3_cal_2_partition.ppm"
+                      $CTL key alt-n; sleep 3
+                      $CTL dump "$OUT/v3_cal_3_users.ppm"
+                      $CTL type 'oyo'; $CTL key tab
+                      $CTL type 'oyo'; $CTL key tab
+                      $CTL type 'oyo-installed'; $CTL key tab
+                      $CTL type 'installpass'; $CTL key tab
+                      $CTL type 'installpass'; sleep 1
+                      $CTL key alt-n; sleep 3
+                      $CTL dump "$OUT/v3_cal_4_summary.ppm"
+                      $CTL click 1375 900; sleep 2.0
+                      $CTL dump "$OUT/v3_cal_5_confirm.ppm"
+                      $CTL key alt-i; sleep 1.5
+                      $CTL dump "$OUT/v3_cal_6_after_confirm.ppm"
+                      $CTL click 1090 560; sleep 2.0
+                      $CTL click 1020 560; sleep 2.0
+                      $CTL dump "$OUT/v3_cal_7_installing.ppm"
+                    fi ;;
+                  SNAP\|*)
+                    sn=$(echo "$line" | cut -d'|' -f2)
+                    if ! echo "$SEEN" | grep -q ":$sn:"; then
+                      SEEN="${SEEN}:$sn:"
+                      $CTL dump "$OUT/${sn}.ppm" 2>/dev/null || true
+                    fi ;;
+                esac
+              done < "$SERIAL"
+            fi
+            kill -0 "$QPID" 2>/dev/null || break
+            sleep 1
+          done
+          wait "$QPID" 2>/dev/null || true
+
+          # === SESSION B: Reboot ONLY installed /dev/vdb (NO ISO!) with FRESH UEFI NVRAM variables ===
+          SERIAL2="$OUT/serial_installed.log"
+          : > "$SERIAL2"
+          rm -f /tmp/v3/mon.sock /tmp/v3/qmp.sock
+          OVMF_ARGS="-bios /usr/share/ovmf/OVMF.fd"
+          if [ -f /usr/share/OVMF/OVMF_CODE_4M.fd ] && [ -f /usr/share/OVMF/OVMF_VARS_4M.fd ]; then
+            cp /usr/share/OVMF/OVMF_VARS_4M.fd /tmp/v3/vars_fresh.fd
+            OVMF_ARGS="-drive if=pflash,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.fd -drive if=pflash,format=raw,file=/tmp/v3/vars_fresh.fd"
+            echo "Using fresh OVMF_VARS_4M.fd copy!"
+          fi
+          qemu-system-x86_64 $KVM_FLAG -m 4096 -smp 4 \
+            -device virtio-vga,xres=1920,yres=1080 \
+            $OVMF_ARGS \
+            -drive file=/tmp/v3/install-target.qcow2,format=qcow2,if=virtio \
+            -audiodev none,id=snd0 -device ich9-intel-hda -device hda-duplex,audiodev=snd0 \
+            -usb -device usb-tablet \
+            -display none \
+            -serial file:"$SERIAL2" \
+            -monitor unix:/tmp/v3/mon.sock,server,nowait \
+            -qmp unix:/tmp/v3/qmp.sock,server,nowait \
+            -no-reboot 2>"$OUT/qemu_installed.err" &
+          QPID2=$!
+          for i in $(seq 1 25); do [ -S /tmp/v3/mon.sock ] && break; sleep 1; done
+          sleep 10; $CTL dump "$OUT/v3_boot_1_noiso.ppm"
+          sleep 25; $CTL dump "$OUT/v3_boot_2_35s.ppm"
+          if $CTL wait_greeter 80; then
+            sleep 4
+            $CTL dump "$OUT/v3_boot_3_greeter.ppm"
+            $CTL type 'installpass' ret 0.12
+            if $CTL wait_desktop 35; then
+              sleep 7
+              $CTL dump "$OUT/v3_boot_4_desktop.ppm"
+              $CTL key alt-f4; sleep 1.5
+              $CTL key meta_l-t; sleep 3
+              $CTL type 'findmnt /; lsblk -f; cat /etc/os-release' ret 0.03
+              sleep 3
+              $CTL dump "$OUT/v3_boot_5_verified.ppm"
+              $CTL type 'sudo sh -c "{ echo ===INSTALLED_OK===; findmnt /; lsblk -f; cat /etc/os-release; } > /dev/ttyS0"' ret 0.02
+              sleep 2
+            else
+              $CTL dump "$OUT/v3_boot_4_login_failed.ppm"
+            fi
+          else
+            $CTL dump "$OUT/v3_boot_3_no_greeter.ppm"
+          fi
+          $CTL quit 2>/dev/null || true
+          wait "$QPID2" 2>/dev/null || true
+
+          for f in "$OUT"/*.ppm; do
+            [ -f "$f" ] && convert "$f" "${f%.ppm}.png" && rm -f "$f"
+          done
+          echo "=== SERIAL STD ==="
+          cat "$SERIAL_STD" || true
+          echo "=== SERIAL LIVE ==="
+          cat "$SERIAL" || true
+          echo "=== SERIAL INSTALLED ==="
+          cat "$SERIAL2" || true
+
+      - name: Upload v1.2.3 verification screenshots & logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: on-your-own-1.2.3-verification
+          path: /tmp/v3/out/
+          retention-days: 30
