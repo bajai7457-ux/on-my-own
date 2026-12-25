@@ -1,0 +1,322 @@
+name: Verify v1.2.1 ISO in Cloud KVM VM
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "GitHub Release tag to download and test"
+        required: false
+        default: "v1.2.1"
+
+permissions:
+  contents: read
+
+jobs:
+  cloud-vm-verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Free up disk space & check KVM
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h /
+          if [ -e /dev/kvm ]; then
+            echo "KVM=available" >> "$GITHUB_ENV"
+            sudo chmod 666 /dev/kvm
+            ls -l /dev/kvm
+          else
+            echo "KVM=unavailable" >> "$GITHUB_ENV"
+          fi
+
+      - name: Install QEMU, OVMF, Xvfb, openbox, ffmpeg, and ImageMagick
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq qemu-system-x86 ovmf xvfb openbox ffmpeg imagemagick
+
+      - name: Download & recombine ISO from GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ inputs.release_tag || 'v1.2.1' }}
+        run: |
+          mkdir -p /tmp/vmtest/dl /tmp/vmtest/out
+          gh release download "$TAG" -D /tmp/vmtest/dl --pattern "*.iso.*"
+          ls -lh /tmp/vmtest/dl/
+          SHA_FILE=$(ls /tmp/vmtest/dl/*.iso.sha256 | head -n1)
+          ISO_NAME=$(awk '{print $2}' "$SHA_FILE")
+          echo "ISO_NAME=$ISO_NAME" >> "$GITHUB_ENV"
+          cat /tmp/vmtest/dl/${ISO_NAME}.part-* > "/tmp/vmtest/${ISO_NAME}"
+          (cd /tmp/vmtest && cp "$SHA_FILE" . && sha256sum -c "$(basename "$SHA_FILE")")
+          ls -lh "/tmp/vmtest/${ISO_NAME}"
+
+      - name: Build in-VM audit disk (checks.img)
+        run: |
+          cat <<'EOF' > /tmp/vmtest/checks.sh
+          #!/bin/sh
+          OUT=/tmp/oyo-audit.txt
+          {
+            echo "=== ON YOUR OWN IN-VM AUDIT ==="
+            date -u
+            echo "--- /etc/os-release ---"
+            cat /etc/os-release
+            echo "--- uname & cmdline ---"
+            uname -a
+            cat /proc/cmdline
+            echo "--- /dev/dri & GPU ---"
+            ls -la /dev/dri 2>&1 || true
+            lspci -nnk 2>/dev/null | grep -A3 -E 'VGA|Display|3D' || true
+            echo "--- live-config xinit check ---"
+            ls -la /var/lib/live/config/ 2>&1 || true
+            ls -la /etc/profile.d/ 2>&1 || true
+            test ! -f /etc/profile.d/zz-live-config_xinit.sh && echo "PASS: zz-live-config_xinit.sh absent" || echo "FAIL: zz-live-config_xinit.sh EXISTS"
+            test -f /var/lib/live/config/xinit && echo "PASS: /var/lib/live/config/xinit exists" || echo "FAIL: /var/lib/live/config/xinit missing"
+            grep -q nox11autologin /proc/cmdline && echo "PASS: nox11autologin in cmdline" || echo "FAIL: nox11autologin missing"
+            echo "--- systemd services ---"
+            for svc in display-manager cosmic-greeter ufw NetworkManager systemd-journald; do
+              printf "%-20s: %s\n" "$svc" "$(systemctl is-active "$svc" 2>&1 || true)"
+            done
+            echo "--- running display/xorg/cosmic processes ---"
+            ps aux | grep -iE 'xorg|xinit|startx|cosmic|greetd' | grep -v grep || true
+            echo "--- cosmic-greeter journal (last 35 lines) ---"
+            sudo journalctl -u cosmic-greeter -b --no-pager -n 35 2>&1 || true
+            echo "--- boot errors (priority err, last 25 lines) ---"
+            sudo journalctl -b -p err --no-pager -n 25 2>&1 || true
+            echo "--- UFW status ---"
+            sudo ufw status verbose 2>&1 || true
+            echo "--- Memory & Disk ---"
+            free -h
+            df -h /
+            echo "--- Flatpak remotes ---"
+            flatpak remotes 2>&1 || true
+            echo "--- umu-run & .exe launcher ---"
+            whoami
+            id
+            umu-run --version 2>&1 || true
+            for m in application/x-ms-dos-executable application/vnd.microsoft.portable-executable application/x-msdownload application/x-dosexec application/x-executable; do
+              printf "%-48s -> %s\n" "$m" "$(xdg-mime query default "$m" 2>&1 || true)"
+            done
+            echo "--- COSMIC Files single_click ---"
+            cat "$HOME/.config/cosmic/com.system76.CosmicFiles/v1/tab" 2>&1 || true
+            echo "--- oyo-run-exe dry-run (spaces) ---"
+            mkdir -p "/tmp/My Test App"
+            printf 'MZ' > "/tmp/My Test App/game 32.exe"
+            OYO_DRY_RUN=1 /usr/local/bin/oyo-run-exe "/tmp/My Test App/game 32.exe" 2>&1 || true
+            echo "--- oyo-run-exe root block check ---"
+            sudo /usr/local/bin/oyo-run-exe "/tmp/My Test App/game 32.exe" 2>&1 && echo "FAIL: root allowed" || echo "PASS: root refused"
+            echo "--- preinstalled apps check ---"
+            for bin in firefox-esr libreoffice vlc papers cosmic-viewer file-roller git python3 gcc codium podman steam lutris mangohud gimp inkscape kdenlive obs audacity timeshift deja-dup ufw flatpak calamares; do
+              if command -v "$bin" >/dev/null 2>&1; then
+                echo "OK: $bin ($(command -v "$bin"))"
+              else
+                echo "MISSING: $bin"
+              fi
+            done
+            echo "=== OYO_AUDIT_DONE ==="
+          } > "$OUT" 2>&1
+          sudo sh -c "cat '$OUT' > /dev/ttyS0"
+          echo "AUDIT COMPLETE — output written to /dev/ttyS0"
+          EOF
+          chmod 0755 /tmp/vmtest/checks.sh
+          truncate -s 16M /tmp/vmtest/checks.img
+          mkfs.ext4 -q -F -L oyocheck /tmp/vmtest/checks.img
+          mkdir -p /tmp/vmtest/mnt
+          sudo mount -o loop /tmp/vmtest/checks.img /tmp/vmtest/mnt
+          sudo cp /tmp/vmtest/checks.sh /tmp/vmtest/mnt/checks.sh
+          sudo umount /tmp/vmtest/mnt
+
+      - name: Test 1 — UEFI (virtio-vga) boot, login to COSMIC desktop & in-VM audit
+        run: |
+          cat <<'PYEOF' > /tmp/vmtest/qemu_ctl.py
+          import socket, sys, time
+
+          SOCK = "/tmp/vmtest/qemu-mon.sock"
+          KEYMAP = {
+              " ": "spc", "\n": "ret", "-": "minus", "_": "shift-minus",
+              ".": "dot", "/": "slash", ":": "shift-semicolon", ";": "semicolon",
+              "=": "equal", ">": "shift-dot", "<": "shift-comma", "'": "apostrophe",
+              '"': "shift-apostrophe", ",": "comma", "\\": "backslash",
+              "|": "shift-backslash", "&": "shift-7", "$": "shift-4",
+              "~": "shift-grave_accent",
+          }
+
+          def cmd(line, wait=0.25):
+              s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+              s.settimeout(10)
+              s.connect(SOCK)
+              try:
+                  s.recv(4096)
+              except Exception:
+                  pass
+              s.sendall((line + "\n").encode())
+              time.sleep(wait)
+              try:
+                  s.recv(4096)
+              except Exception:
+                  pass
+              s.close()
+
+          def type_str(text, delay=0.06):
+              for ch in text:
+                  if ch in KEYMAP:
+                      key = KEYMAP[ch]
+                  elif ch.isupper():
+                      key = "shift-" + ch.lower()
+                  else:
+                      key = ch
+                  cmd(f"sendkey {key}", wait=delay)
+
+          mode = sys.argv[1]
+          if mode == "dump":
+              cmd(f"screendump {sys.argv[2]}", wait=1.0)
+          elif mode == "key":
+              cmd(f"sendkey {sys.argv[2]}", wait=0.3)
+          elif mode == "type":
+              type_str(sys.argv[2])
+              if len(sys.argv) > 3 and sys.argv[3] == "ret":
+                  cmd("sendkey ret", wait=0.3)
+          elif mode == "quit":
+              cmd("quit", wait=0.5)
+          PYEOF
+
+          ISO="/tmp/vmtest/${ISO_NAME}"
+          VIDEO="/tmp/vmtest/out/uefi-full-boot-and-login.mp4"
+          AUDIT_LOG="/tmp/vmtest/out/vm-audit.log"
+          KVM_FLAG=""
+          if [ "${KVM}" = "available" ]; then
+            KVM_FLAG="-enable-kvm -cpu host"
+          fi
+
+          touch "$AUDIT_LOG"
+          xvfb-run -s "-screen 0 1280x720x24" bash -c '
+            set -e
+            openbox &
+            sleep 1
+            ffmpeg -y -loglevel error -f x11grab -framerate 15 -video_size 1280x720 -i "$DISPLAY" \
+              -c:v libx264 -pix_fmt yuv420p "'"$VIDEO"'" &
+            FFPID=$!
+
+            qemu-system-x86_64 '"$KVM_FLAG"' -m 4096 -smp 4 \
+              -device virtio-vga,xres=1280,yres=720 \
+              -bios /usr/share/ovmf/OVMF.fd \
+              -cdrom "'"$ISO"'" -boot d \
+              -drive file=/tmp/vmtest/checks.img,format=raw,if=virtio,readonly=on \
+              -display gtk,full-screen=on,zoom-to-fit=on \
+              -serial file:"'"$AUDIT_LOG"'" \
+              -monitor unix:/tmp/vmtest/qemu-mon.sock,server,nowait \
+              -no-reboot &
+            QPID=$!
+
+            sleep 2
+            python3 /tmp/vmtest/qemu_ctl.py dump /tmp/vmtest/out/01_uefi_grub.ppm
+            sleep 33
+            python3 /tmp/vmtest/qemu_ctl.py dump /tmp/vmtest/out/02_uefi_plymouth.ppm
+            sleep 45
+            python3 /tmp/vmtest/qemu_ctl.py dump /tmp/vmtest/out/03_uefi_greeter.ppm
+
+            # Log into COSMIC Wayland desktop as user / live
+            python3 /tmp/vmtest/qemu_ctl.py type "live" ret
+            sleep 18
+            python3 /tmp/vmtest/qemu_ctl.py dump /tmp/vmtest/out/04_uefi_cosmic_desktop.ppm
+            sleep 10
+            python3 /tmp/vmtest/qemu_ctl.py dump /tmp/vmtest/out/05_uefi_cosmic_desktop_late.ppm
+
+            # Switch to tty2 and run in-VM audit script
+            python3 /tmp/vmtest/qemu_ctl.py key ctrl-alt-f2
+            sleep 4
+            python3 /tmp/vmtest/qemu_ctl.py type "user" ret
+            sleep 2
+            python3 /tmp/vmtest/qemu_ctl.py type "live" ret
+            sleep 4
+            python3 /tmp/vmtest/qemu_ctl.py dump /tmp/vmtest/out/06_uefi_tty2_login.ppm
+            python3 /tmp/vmtest/qemu_ctl.py type "sudo mount -o ro /dev/vda /mnt" ret
+            sleep 2
+            python3 /tmp/vmtest/qemu_ctl.py type "sh /mnt/checks.sh" ret
+
+            # Wait for audit marker on serial port
+            for i in $(seq 1 60); do
+              if grep -q "=== OYO_AUDIT_DONE ===" "'"$AUDIT_LOG"'"; then
+                echo "Audit finished at ${i}s"
+                break
+              fi
+              sleep 1
+            done
+            python3 /tmp/vmtest/qemu_ctl.py dump /tmp/vmtest/out/07_uefi_tty2_done.ppm
+
+            # Return to COSMIC desktop
+            python3 /tmp/vmtest/qemu_ctl.py key ctrl-alt-f1
+            sleep 3
+            python3 /tmp/vmtest/qemu_ctl.py dump /tmp/vmtest/out/08_uefi_back_to_desktop.ppm
+
+            python3 /tmp/vmtest/qemu_ctl.py quit || true
+            wait $QPID 2>/dev/null || true
+            kill -INT $FFPID 2>/dev/null || true
+            wait $FFPID 2>/dev/null || true
+          '
+
+          for f in /tmp/vmtest/out/*.ppm; do
+            convert "$f" "${f%.ppm}.png" && rm -f "$f"
+          done
+          ls -lh /tmp/vmtest/out/
+          echo "========== IN-VM AUDIT LOG =========="
+          cat "$AUDIT_LOG"
+          grep -q "=== OYO_AUDIT_DONE ===" "$AUDIT_LOG" || echo "::warning::Audit script did not finish cleanly"
+
+      - name: Test 2 — UEFI (std VGA fallback, non-virtio) to greeter
+        run: |
+          ISO="/tmp/vmtest/${ISO_NAME}"
+          KVM_FLAG=""
+          if [ "${KVM}" = "available" ]; then
+            KVM_FLAG="-enable-kvm -cpu host"
+          fi
+          rm -f /tmp/vmtest/qemu-mon.sock
+          qemu-system-x86_64 $KVM_FLAG -m 4096 -smp 4 \
+            -vga std \
+            -bios /usr/share/ovmf/OVMF.fd \
+            -cdrom "$ISO" -boot d \
+            -display none \
+            -monitor unix:/tmp/vmtest/qemu-mon.sock,server,nowait \
+            -no-reboot &
+          QPID=$!
+          sleep 88
+          python3 /tmp/vmtest/qemu_ctl.py dump /tmp/vmtest/out/09_uefi_stdvga_greeter.ppm
+          python3 /tmp/vmtest/qemu_ctl.py quit || true
+          wait $QPID 2>/dev/null || true
+          convert /tmp/vmtest/out/09_uefi_stdvga_greeter.ppm /tmp/vmtest/out/09_uefi_stdvga_greeter.png
+          rm -f /tmp/vmtest/out/09_uefi_stdvga_greeter.ppm
+
+      - name: Test 3 — Legacy BIOS (SeaBIOS / ISOLINUX 5s auto-boot)
+        run: |
+          ISO="/tmp/vmtest/${ISO_NAME}"
+          KVM_FLAG=""
+          if [ "${KVM}" = "available" ]; then
+            KVM_FLAG="-enable-kvm -cpu host"
+          fi
+          rm -f /tmp/vmtest/qemu-mon.sock
+          qemu-system-x86_64 $KVM_FLAG -m 4096 -smp 4 \
+            -vga std \
+            -cdrom "$ISO" -boot d \
+            -display none \
+            -monitor unix:/tmp/vmtest/qemu-mon.sock,server,nowait \
+            -no-reboot &
+          QPID=$!
+          sleep 3
+          python3 /tmp/vmtest/qemu_ctl.py dump /tmp/vmtest/out/10_bios_isolinux_menu.ppm
+          sleep 27
+          python3 /tmp/vmtest/qemu_ctl.py dump /tmp/vmtest/out/11_bios_after_autoboot.ppm
+          python3 /tmp/vmtest/qemu_ctl.py quit || true
+          wait $QPID 2>/dev/null || true
+          for f in /tmp/vmtest/out/10_bios_isolinux_menu.ppm /tmp/vmtest/out/11_bios_after_autoboot.ppm; do
+            convert "$f" "${f%.ppm}.png" && rm -f "$f"
+          done
+          ls -lh /tmp/vmtest/out/
+
+      - name: Upload cloud VM verification screenshots, video & audit log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: on-your-own-1.2.1-cloud-vm-verification
+          path: /tmp/vmtest/out/
+          retention-days: 30
