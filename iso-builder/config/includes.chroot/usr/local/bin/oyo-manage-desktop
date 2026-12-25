@@ -28,8 +28,13 @@ keep_cosmic_greeter_default() {
     fi
     # Ensure COSMIC remains default graphical target & session
     systemctl set-default graphical.target 2>/dev/null || true
+    if command -v update-alternatives >/dev/null 2>&1; then
+        update-alternatives --auto x-session-manager 2>/dev/null || true
+    fi
     if [ -f /usr/share/wayland-sessions/cosmic.desktop ]; then
         echo "-> Verified COSMIC session exists (/usr/share/wayland-sessions/cosmic.desktop)."
+    else
+        echo "ERROR: /usr/share/wayland-sessions/cosmic.desktop is missing!" >&2
     fi
     echo "-> Available login sessions:"
     ls -1 /usr/share/wayland-sessions/*.desktop /usr/share/xsessions/*.desktop 2>/dev/null || true
@@ -54,6 +59,39 @@ require_root() {
     fi
 }
 
+safe_remove_pkgs() {
+    local label="$1"
+    shift
+    local targets=()
+    for p in "$@"; do
+        if pkg_installed "$p"; then
+            targets+=("$p")
+        fi
+    done
+    if [ "${#targets[@]}" -eq 0 ]; then
+        echo "-> No target packages installed for $label."
+        return 0
+    fi
+    echo "-> Checking removal plan (protecting all COSMIC packages): ${targets[*]}"
+    local sim_out
+    sim_out="$(apt-get -s remove "${targets[@]}" 2>&1)"
+    if echo "$sim_out" | grep -qE '^Remv (cosmic-|greetd)'; then
+        echo "ERROR: Aborting $label removal because APT proposed removing COSMIC/greeter packages:" >&2
+        echo "$sim_out" | grep -E '^Remv (cosmic-|greetd)' >&2
+        exit 4
+    fi
+    DEBIAN_FRONTEND=noninteractive apt-get remove -y "${targets[@]}"
+    # Also guard autoremove so it can never drop COSMIC packages
+    local auto_sim
+    auto_sim="$(apt-get -s autoremove --purge 2>&1)"
+    if echo "$auto_sim" | grep -qE '^(Remv|Purg) (cosmic-|greetd)'; then
+        echo "WARNING: Skipping autoremove because it proposed touching COSMIC/greeter packages:" >&2
+        echo "$auto_sim" | grep -E '^(Remv|Purg) (cosmic-|greetd)' >&2
+    else
+        DEBIAN_FRONTEND=noninteractive apt-get autoremove -y --purge || true
+    fi
+}
+
 ACTION="${1:-status}"
 DE="${2:-}"
 
@@ -66,6 +104,8 @@ case "$ACTION" in
         fi
         pkg_installed kde-plasma-desktop && echo "KDE=installed" || echo "KDE=absent"
         pkg_installed gnome-core && echo "GNOME=installed" || echo "GNOME=absent"
+        [ -f /usr/share/wayland-sessions/gnome.desktop ] && echo "GNOME_SESSION=present" || echo "GNOME_SESSION=absent"
+        (ls /usr/share/wayland-sessions/plasma*.desktop /usr/share/xsessions/plasma*.desktop >/dev/null 2>&1) && echo "KDE_SESSION=present" || echo "KDE_SESSION=absent"
         echo "FREE_BYTES=$(df -PB1 / | awk 'NR==2 {print $4}')"
         echo "DISPLAY_MANAGER=$(readlink -f /etc/systemd/system/display-manager.service 2>/dev/null || echo unknown)"
         exit 0
@@ -99,19 +139,34 @@ case "$ACTION" in
             exit 3
         fi
         case "$DE" in
-            kde)   META="kde-plasma-desktop"; EXTRA="sddm"; LABEL="KDE Plasma" ;;
-            gnome) META="gnome-core"; EXTRA="gdm3"; LABEL="GNOME" ;;
-            *)     echo "Usage: $0 remove <kde|gnome>" >&2; exit 1 ;;
+            kde)
+                LABEL="KDE Plasma"
+                PKGS=(kde-plasma-desktop sddm plasma-desktop plasma-workspace plasma-session-x11 plasma-session-wayland)
+                ;;
+            gnome)
+                LABEL="GNOME"
+                PKGS=(gnome-core gdm3 gnome-session gnome-session-bin gnome-shell)
+                ;;
+            *)
+                echo "Usage: $0 remove <kde|gnome>" >&2
+                exit 1
+                ;;
         esac
         exec > >(tee -a "$LOG_FILE") 2>&1
-        echo "=== [$(date -Is)] Removing $LABEL ($META) ==="
-        DEBIAN_FRONTEND=noninteractive apt-get remove -y "$META" || true
-        if pkg_installed "$EXTRA"; then
-            DEBIAN_FRONTEND=noninteractive apt-get remove -y "$EXTRA" || true
-        fi
-        DEBIAN_FRONTEND=noninteractive apt-get autoremove -y --purge || true
+        echo "=== [$(date -Is)] Removing $LABEL (${PKGS[*]}) ==="
+        safe_remove_pkgs "$LABEL" "${PKGS[@]}"
         keep_cosmic_greeter_default
-        echo "=== $LABEL removed! COSMIC and cosmic-greeter remain intact. ==="
+        if [ "$DE" = "gnome" ] && [ -f /usr/share/wayland-sessions/gnome.desktop ]; then
+            echo "WARNING: /usr/share/wayland-sessions/gnome.desktop still present!" >&2
+            dpkg -S /usr/share/wayland-sessions/gnome.desktop 2>&1 || true
+            exit 5
+        fi
+        if [ "$DE" = "kde" ] && ls /usr/share/wayland-sessions/plasma*.desktop /usr/share/xsessions/plasma*.desktop >/dev/null 2>&1; then
+            echo "WARNING: plasma session .desktop file still present!" >&2
+            dpkg -S /usr/share/wayland-sessions/plasma*.desktop /usr/share/xsessions/plasma*.desktop 2>&1 || true
+            exit 5
+        fi
+        echo "=== $LABEL removed cleanly! COSMIC and cosmic-greeter remain intact. ==="
         ;;
     *)
         echo "Usage: $0 <status|install|remove> [kde|gnome]" >&2

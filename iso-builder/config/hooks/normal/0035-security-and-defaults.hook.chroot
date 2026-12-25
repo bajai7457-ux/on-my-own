@@ -25,3 +25,8 @@ rm -f /etc/profile.d/zz-live-config_xinit.sh
 if command -v podman >/dev/null 2>&1; then
     systemctl enable podman.socket || true
 fi
+
+# Ensure power-profiles-daemon is enabled (power modes in COSMIC Settings)
+if [ -f /usr/lib/systemd/system/power-profiles-daemon.service ]; then
+    systemctl enable power-profiles-daemon.service || true
+fi

@@ -1,0 +1,6 @@
+#!/bin/sh
+set -e
+
+echo "I: [On Your Own] Cleaning APT archive caches and temporary files to keep SquashFS under 4 GiB..."
+apt-get clean || true
+rm -rf /var/cache/apt/archives/*.deb /var/cache/apt/archives/partial/* /tmp/* /var/tmp/* || true

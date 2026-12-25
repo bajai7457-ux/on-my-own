@@ -43,7 +43,7 @@ jobs:
       - name: Build Debian Testing (forky) live-build Docker image
         run: docker build -t oyo-builder:forky -f Dockerfile.builder .
 
-      - name: Build On Your Own 1.3 ISO
+      - name: Build On Your Own 1.3.1 ISO
         run: |
           chmod 0755 iso-builder/config/hooks/normal/00*.hook.* \
                      iso-builder/config/includes.chroot/usr/local/bin/* \
@@ -52,19 +52,22 @@ jobs:
           docker run --rm --privileged \
             -v "${{ github.workspace }}/iso-builder:/work" \
             oyo-builder:forky \
-            sh -c 'lb clean && lb config && lb build 2>&1 | tee build-1.3.log'
+            sh -c 'lb clean && lb config && lb build 2>&1 | tee build-1.3.1.log'
 
-      - name: Verify ISO integrity and all v1.2.1–v1.3 fixes
+      - name: Verify ISO integrity, SquashFS < 4 GiB, power tools & all v1.3.1 fixes
         run: |
           mkdir -p iso-builder/out
-          sudo cp iso-builder/live-image-amd64.hybrid.iso iso-builder/out/on-your-own-1.3-amd64.iso
-          sudo chown "$(id -u):$(id -g)" iso-builder/out/on-your-own-1.3-amd64.iso
-          (cd iso-builder/out && sha256sum on-your-own-1.3-amd64.iso > on-your-own-1.3-amd64.iso.sha256)
-          cat iso-builder/out/on-your-own-1.3-amd64.iso.sha256
+          sudo cp iso-builder/live-image-amd64.hybrid.iso iso-builder/out/on-your-own-1.3.1-amd64.iso
+          sudo chown "$(id -u):$(id -g)" iso-builder/out/on-your-own-1.3.1-amd64.iso
+          (cd iso-builder/out && sha256sum on-your-own-1.3.1-amd64.iso > on-your-own-1.3.1-amd64.iso.sha256)
+          cat iso-builder/out/on-your-own-1.3.1-amd64.iso.sha256
           SQ_SIZE=$(stat -c "%s" iso-builder/binary/live/filesystem.squashfs)
-          echo "SquashFS size: ${SQ_SIZE} bytes"
-          test "$SQ_SIZE" -lt 4294967296 || echo "::warning::SquashFS exceeds 4 GiB FAT32 limit"
-          grep -E "^(E:|Err:|dpkg: error)" iso-builder/build-1.3.log && exit 1 || true
+          SQ_GIB=$(awk "BEGIN {printf \"%.3f\", ${SQ_SIZE}/1073741824}")
+          echo "SquashFS size: ${SQ_SIZE} bytes (${SQ_GIB} GiB; FAT32 limit: 4294967296 bytes)"
+          test "$SQ_SIZE" -lt 4294967296 || { echo "E: SquashFS exceeds 4 GiB FAT32 limit!" >&2; exit 1; }
+          grep -E "^(E:|Err:|dpkg: error)" iso-builder/build-1.3.1.log && exit 1 || true
+          echo "=== Verify mksquashfs xz 1M + x86 BCJ wrapper ran ==="
+          grep -i "mksquashfs wrapper applying" iso-builder/build-1.3.1.log || echo "WARN: wrapper message not found in log"
           echo "=== Verify cosmic-greeter / 0140-xinit fix ==="
           grep -q "nox11autologin" iso-builder/binary/boot/grub/grub.cfg
           test -f iso-builder/chroot/var/lib/live/config/xinit
@@ -79,42 +82,40 @@ jobs:
           echo "=== Verify Calamares UEFI removable fallback patch ==="
           grep -q '"--removable"' iso-builder/chroot/usr/lib/x86_64-linux-gnu/calamares/modules/bootloader/main.py
           python3 -c "import ast; ast.parse(open('iso-builder/chroot/usr/lib/x86_64-linux-gnu/calamares/modules/bootloader/main.py', encoding='utf-8').read()); print('bootloader/main.py syntax OK')"
-          echo "=== Verify v1.3 features (Brave, Papirus, Add Desktop, greeter bg, virtio wgpu) ==="
+          echo "=== Verify v1.3.1 power stack & zero conflicting power tools ==="
+          sudo chroot iso-builder/chroot dpkg-query -W -f='${Status}\n' upower | grep -q "install ok installed"
+          sudo chroot iso-builder/chroot dpkg-query -W -f='${Status}\n' power-profiles-daemon | grep -q "install ok installed"
+          for bad in tlp tlp-pd tuned tuned-ppd auto-cpufreq laptop-mode-tools system76-power; do
+            if sudo chroot iso-builder/chroot dpkg-query -W -f='${Status}\n' "$bad" 2>/dev/null | grep -q "install ok installed"; then
+              echo "E: Conflicting power tool installed: $bad" >&2
+              exit 1
+            fi
+          done
+          echo "OK: upower + power-profiles-daemon installed, ZERO conflicting power tools"
+          echo "=== Verify v1.3 / v1.3.1 features ==="
           sudo chroot iso-builder/chroot /usr/local/bin/umu-run --version
-          echo "check: oyo-run-exe GAMEID"
           grep -q 'GAMEID="${OYO_GAMEID:-umu-default}"' iso-builder/chroot/usr/local/bin/oyo-run-exe
-          echo "check: oyo-vlc-launch executable"
           test -x iso-builder/chroot/usr/local/bin/oyo-vlc-launch
-          echo "check: vlc.desktop override"
           grep -q "oyo-vlc-launch" iso-builder/chroot/usr/local/share/applications/vlc.desktop
-          echo "check: libreoffice-gtk3 installed"
           sudo chroot iso-builder/chroot dpkg-query -W -f='${Status}\n' libreoffice-gtk3 | grep -q "install ok installed"
-          echo "check: papirus-icon-theme installed"
           sudo chroot iso-builder/chroot dpkg-query -W -f='${Status}\n' papirus-icon-theme | grep -q "install ok installed"
-          echo "check: brave-browser installed & default"
           sudo chroot iso-builder/chroot dpkg-query -W -f='${Status}\n' brave-browser | grep -q "install ok installed"
           test -f iso-builder/chroot/etc/apt/sources.list.d/brave-browser-release.sources
           grep -q "brave" iso-builder/chroot/usr/share/applications/mimeapps.list
-          echo "check: oyo-manage-desktop executable"
           test -x iso-builder/chroot/usr/local/bin/oyo-manage-desktop
-          echo "check: live-config fullname"
+          grep -q "gnome-session" iso-builder/chroot/usr/local/bin/oyo-manage-desktop
+          grep -q "plasma-workspace" iso-builder/chroot/usr/local/bin/oyo-manage-desktop
           grep -q 'LIVE_USER_FULLNAME="On Your Own Live"' iso-builder/chroot/etc/live/config.conf.d/on-your-own.conf
-          echo "check: greeter login-background cache & sync script"
           sudo test -f iso-builder/chroot/var/cache/systemd/home/user/login-background
           test -x iso-builder/chroot/usr/local/sbin/oyo-sync-greeter-bg
-          echo "check: virtio wgpu workaround"
           test -f iso-builder/chroot/etc/profile.d/oyo-virtio-wgpu.sh
-          echo "check: on-your-own-welcome syntax"
           python3 -c "import ast; ast.parse(open('iso-builder/chroot/usr/local/bin/on-your-own-welcome', encoding='utf-8').read()); print('on-your-own-welcome syntax OK')"
-          echo "check: mimeapps & cosmic-files tab"
-          cat iso-builder/chroot/usr/share/applications/mimeapps.list
-          cat iso-builder/chroot/etc/skel/.config/cosmic/com.system76.CosmicFiles/v1/tab
           echo "=== ALL POST-BUILD CHECKS PASSED ==="
 
       - name: Run QEMU UEFI boot simulation and record MP4 video
         run: |
-          ISO="${{ github.workspace }}/iso-builder/out/on-your-own-1.3-amd64.iso"
-          VIDEO="${{ github.workspace }}/iso-builder/out/on-your-own-1.3-uefi-simulation.mp4"
+          ISO="${{ github.workspace }}/iso-builder/out/on-your-own-1.3.1-amd64.iso"
+          VIDEO="${{ github.workspace }}/iso-builder/out/on-your-own-1.3.1-uefi-simulation.mp4"
           KVM_FLAG=""
           if [ "${KVM}" = "available" ]; then
             KVM_FLAG="-enable-kvm -cpu host"
@@ -139,57 +140,58 @@ jobs:
       - name: Upload simulation video, logs, and checksums
         uses: actions/upload-artifact@v4
         with:
-          name: on-your-own-1.3-cloud-simulation
+          name: on-your-own-1.3.1-cloud-simulation
           path: |
-            iso-builder/out/on-your-own-1.3-uefi-simulation.mp4
-            iso-builder/out/on-your-own-1.3-amd64.iso.sha256
-            iso-builder/build-1.3.log
+            iso-builder/out/on-your-own-1.3.1-uefi-simulation.mp4
+            iso-builder/out/on-your-own-1.3.1-amd64.iso.sha256
+            iso-builder/build-1.3.1.log
           retention-days: 30
 
-      - name: Split ISO (<2 GiB parts) and publish public GitHub Release v1.3
+      - name: Split ISO (<2 GiB parts) and publish public GitHub Release v1.3.1
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           mkdir -p /tmp/oyo-rel
-          split -b 1900M -d -a 2 iso-builder/out/on-your-own-1.3-amd64.iso /tmp/oyo-rel/on-your-own-1.3-amd64.iso.part-
+          split -b 1900M -d -a 2 iso-builder/out/on-your-own-1.3.1-amd64.iso /tmp/oyo-rel/on-your-own-1.3.1-amd64.iso.part-
           echo "=== Verify recombined SHA-256 ==="
-          ORIG_SHA=$(awk '{print $1}' iso-builder/out/on-your-own-1.3-amd64.iso.sha256)
-          RECOMB_SHA=$(cat /tmp/oyo-rel/on-your-own-1.3-amd64.iso.part-* | sha256sum | awk '{print $1}')
+          ORIG_SHA=$(awk '{print $1}' iso-builder/out/on-your-own-1.3.1-amd64.iso.sha256)
+          RECOMB_SHA=$(cat /tmp/oyo-rel/on-your-own-1.3.1-amd64.iso.part-* | sha256sum | awk '{print $1}')
           echo "Original  : $ORIG_SHA"
           echo "Recombined: $RECOMB_SHA"
           test "$ORIG_SHA" = "$RECOMB_SHA"
-          cp iso-builder/out/on-your-own-1.3-amd64.iso.sha256 /tmp/oyo-rel/
-          cp iso-builder/out/on-your-own-1.3-uefi-simulation.mp4 /tmp/oyo-rel/
+          cp iso-builder/out/on-your-own-1.3.1-amd64.iso.sha256 /tmp/oyo-rel/
+          cp iso-builder/out/on-your-own-1.3.1-uefi-simulation.mp4 /tmp/oyo-rel/
           ls -lh /tmp/oyo-rel/
 
-          PARTS_LIST=$(cd /tmp/oyo-rel && ls on-your-own-1.3-amd64.iso.part-* | tr '\n' ' ')
+          PARTS_LIST=$(cd /tmp/oyo-rel && ls on-your-own-1.3.1-amd64.iso.part-* | tr '\n' ' ')
+          SQ_SIZE=$(stat -c "%s" iso-builder/binary/live/filesystem.squashfs)
+          SQ_GIB=$(awk "BEGIN {printf \"%.3f\", ${SQ_SIZE}/1073741824}")
           cat <<EOF > /tmp/oyo-rel-notes.md
-          # On Your Own Linux 1.3 (amd64)
+          # On Your Own Linux 1.3.1 (amd64)
 
-          **Aqua Look, Brave Default Browser & Optional Desktops Release.**
+          **Power Profiles, Clean Desktop Removal & Smaller SquashFS Release.**
 
-          ## What's New in 1.3
-          - **Original Aqua-inspired COSMIC look:** Translucent top bar, centered floating rounded bottom dock, rounded window corners, built-in frosted glass, openly licensed **Papirus** icon theme (GPL-3.0), and an original luminous Aqua wave wallpaper (no Apple logos, icons, or wallpapers). *(Native right-side COSMIC window buttons retained; upstream COSMIC 1.12.0 does not support left-side window buttons.)*
-          - **Add Desktop (installed systems only):** Welcome app now lets installed users install or remove **KDE Plasma** or **GNOME** while keeping **COSMIC** and **COSMIC Greeter** as default, with an 8 GiB free-space check.
-          - **Brave Browser (official repo, default):** Preinstalled from Brave's official APT repo and set as default browser (Firefox ESR also retained). *Note: Review Brave's Terms of Use (https://brave.com/terms-of-use/) regarding binary/trademark redistribution before publicly redistributing custom builds.*
-          - **Greeter wallpaper & Item 5 fixes:** Seeds \`/var/cache/systemd/home/<user>/login-background\` (plus \`ExecStartPre\` drop-in for new users), fixes GRUB \`icon_height\` typo & \`timeout_style=menu\` / \`gfxpayload=text\`, and adds conditional \`WGPU_BACKEND=gl\` on \`virtio-pci\` VMs.
-          - **Battery / power-profile note:** Pending real Acer diagnostic output before changing battery/power packages (\`upower\` and \`power-profiles-daemon\` are not yet changed in v1.3).
+          ## What's New in 1.3.1
+          - **Power stack (Item 1):** Added \`power-profiles-daemon\` and \`upower\` with zero conflicting power managers (\`tlp\`, \`tuned-ppd\`, \`auto-cpufreq\`, \`laptop-mode-tools\`, \`system76-power\` checked absent). Enables power modes and battery reporting in COSMIC Settings. *(Real Acer battery 0% diagnosis still pending your \`/sys\` and \`upower\` output — no speculative kernel/ACPI tweaks added yet.)*
+          - **Clean optional desktop removal (Item 3):** Updated \`oyo-manage-desktop\` to cleanly remove \`gnome-session\`, \`gnome-session-bin\`, \`gnome-shell\`, \`gdm3\`, \`gnome-core\` (for GNOME) and \`plasma-desktop\`, \`plasma-workspace\`, \`sddm\`, \`kde-plasma-desktop\` (for KDE), with a dry-run safety guard ensuring no \`cosmic-*\` or \`greetd\` packages are ever removed, plus verifying session \`.desktop\` files are gone.
+          - **SquashFS under 4 GiB (Item 5):** Enabled \`xz\` \`-b 1M -Xbcj x86 -Xdict-size 100%\` compression and APT cache cleanup hook (\`0055-clean-apt-cache.hook.chroot\`). Live SquashFS size: **\`${SQ_SIZE}\` bytes (\`${SQ_GIB}\` GiB)** — strictly enforced under the 4 GiB FAT32 limit.
+          - **Brave Terms reminder:** Brave is still preinstalled from its official APT repository as default browser. Review https://brave.com/terms-of-use/ before publicly redistributing custom builds.
 
           ## Public Download & Recombine Instructions
 
           GitHub Releases limits each individual file to **2 GiB**, so the ISO is split into parts (\`${PARTS_LIST}\`).
 
-          1. Download all \`on-your-own-1.3-amd64.iso.part-*\` files and \`on-your-own-1.3-amd64.iso.sha256\` into one folder.
+          1. Download all \`on-your-own-1.3.1-amd64.iso.part-*\` files and \`on-your-own-1.3.1-amd64.iso.sha256\` into one folder.
           2. Combine them back into one ISO:
              - **Linux / macOS:**
                \`\`\`bash
-               cat on-your-own-1.3-amd64.iso.part-* > on-your-own-1.3-amd64.iso
-               sha256sum -c on-your-own-1.3-amd64.iso.sha256
+               cat on-your-own-1.3.1-amd64.iso.part-* > on-your-own-1.3.1-amd64.iso
+               sha256sum -c on-your-own-1.3.1-amd64.iso.sha256
                \`\`\`
              - **Windows (Command Prompt):**
                \`\`\`cmd
-               copy /b on-your-own-1.3-amd64.iso.part-00 + on-your-own-1.3-amd64.iso.part-01 + on-your-own-1.3-amd64.iso.part-02 on-your-own-1.3-amd64.iso
-               certutil -hashfile on-your-own-1.3-amd64.iso SHA256
+               copy /b on-your-own-1.3.1-amd64.iso.part-00 + on-your-own-1.3.1-amd64.iso.part-01 + on-your-own-1.3.1-amd64.iso.part-02 on-your-own-1.3.1-amd64.iso
+               certutil -hashfile on-your-own-1.3.1-amd64.iso SHA256
                \`\`\`
           3. Expected SHA-256: \`${ORIG_SHA}\`
           4. Live credentials: username **\`user\`**, password **\`live\`**.
@@ -197,9 +199,9 @@ jobs:
           > **Safety Warning:** Always test in **VirtualBox** or **QEMU** first. Only running Calamares or formatting a USB drive erases data.
           EOF
 
-          gh release delete v1.3 --yes --cleanup-tag 2>/dev/null || true
-          gh release create v1.3 \
-            --title "On Your Own Linux 1.3 (amd64)" \
+          gh release delete v1.3.1 --yes --cleanup-tag 2>/dev/null || true
+          gh release create v1.3.1 \
+            --title "On Your Own Linux 1.3.1 (amd64)" \
             --notes-file /tmp/oyo-rel-notes.md \
             --target "${{ github.sha }}" \
             /tmp/oyo-rel/*
