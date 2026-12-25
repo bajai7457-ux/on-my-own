@@ -1,0 +1,77 @@
+#!/bin/sh
+set -e
+
+echo "I: [On Your Own] Adding Brave Browser official APT repository and installing Brave..."
+mkdir -p /usr/share/keyrings /etc/apt/sources.list.d
+
+curl -fsSLo /usr/share/keyrings/brave-browser-archive-keyring.gpg \
+    https://brave-browser-apt-release.s3.brave.com/brave-browser-archive-keyring.gpg
+chmod 0644 /usr/share/keyrings/brave-browser-archive-keyring.gpg
+
+cat <<'EOF' > /etc/apt/sources.list.d/brave-browser-release.sources
+Types: deb
+URIs: https://brave-browser-apt-release.s3.brave.com
+Suites: stable
+Components: main
+Architectures: amd64
+Signed-By: /usr/share/keyrings/brave-browser-archive-keyring.gpg
+EOF
+
+apt-get update
+DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends brave-browser
+
+# Detect exact Brave .desktop filename and binary
+BRAVE_BIN="$(command -v brave-browser-stable || command -v brave-browser || true)"
+if [ -z "$BRAVE_BIN" ]; then
+    echo "E: brave-browser binary not found after installation!" >&2
+    exit 1
+fi
+
+BRAVE_DESKTOP="brave-browser.desktop"
+if [ ! -f "/usr/share/applications/$BRAVE_DESKTOP" ]; then
+    BRAVE_DESKTOP="$(ls /usr/share/applications/*brave*.desktop 2>/dev/null | head -n1 | xargs -r basename || echo brave-browser.desktop)"
+fi
+echo "I: [On Your Own] Setting default browser to $BRAVE_BIN ($BRAVE_DESKTOP)..."
+
+# Register as system default via alternatives
+if command -v update-alternatives >/dev/null 2>&1; then
+    update-alternatives --install /usr/bin/x-www-browser x-www-browser "$BRAVE_BIN" 200 || true
+    update-alternatives --set x-www-browser "$BRAVE_BIN" || true
+    update-alternatives --install /usr/bin/gnome-www-browser gnome-www-browser "$BRAVE_BIN" 200 || true
+    update-alternatives --set gnome-www-browser "$BRAVE_BIN" || true
+fi
+
+# Update MIME defaults while preserving existing .exe -> Proton entries
+MIME_FILE="/usr/share/applications/mimeapps.list"
+python3 - "$MIME_FILE" "$BRAVE_DESKTOP" <<'PYEOF'
+import configparser, os, sys
+path, desktop = sys.argv[1], sys.argv[2]
+cfg = configparser.RawConfigParser()
+cfg.optionxform = str
+if os.path.exists(path):
+    cfg.read(path, encoding="utf-8")
+for sec in ("Default Applications", "Added Associations"):
+    if not cfg.has_section(sec):
+        cfg.add_section(sec)
+browser_mimes = [
+    "text/html",
+    "application/xhtml+xml",
+    "x-scheme-handler/http",
+    "x-scheme-handler/https",
+    "x-scheme-handler/about",
+    "x-scheme-handler/unknown",
+]
+for m in browser_mimes:
+    cfg.set("Default Applications", m, desktop)
+    existing = cfg.get("Added Associations", m, fallback="").strip()
+    parts = [p for p in existing.split(";") if p]
+    if desktop not in parts:
+        parts.insert(0, desktop)
+    cfg.set("Added Associations", m, ";".join(parts) + ";")
+with open(path, "w", encoding="utf-8") as f:
+    cfg.write(f, space_around_delimiters=False)
+PYEOF
+
+if command -v update-desktop-database >/dev/null 2>&1; then
+    update-desktop-database /usr/share/applications || true
+fi

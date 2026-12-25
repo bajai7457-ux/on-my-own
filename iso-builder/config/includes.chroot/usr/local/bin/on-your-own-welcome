@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# On Your Own 1.2.3 — Welcome App (GTK 3)
+# On Your Own 1.3 — Welcome App (GTK 3)
 import os
 import shutil
 import subprocess
@@ -206,7 +206,7 @@ class WelcomeWindow(Gtk.Window):
             header.pack_start(Gtk.Image.new_from_pixbuf(pixbuf), False, False, 0)
 
         titles = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
-        t_lbl = Gtk.Label(label="Welcome to On Your Own 1.2.3", xalign=0)
+        t_lbl = Gtk.Label(label="Welcome to On Your Own 1.3", xalign=0)
         t_lbl.get_style_context().add_class("title-label")
         s_lbl = Gtk.Label(
             label="Debian Testing (forky)  •  COSMIC Desktop  •  Choose extra apps & tools below",
@@ -275,6 +275,67 @@ class WelcomeWindow(Gtk.Window):
                 self.checks.append((cb, kind, pkg, name))
 
             content.pack_start(card, False, False, 0)
+
+        # Add Desktop card (installed systems only — Item 2)
+        de_card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        de_card.get_style_context().add_class("section-frame")
+        de_title = Gtk.Label(label="Add Desktop (Installed Systems Only)", xalign=0)
+        de_title.get_style_context().add_class("section-title")
+        de_card.pack_start(de_title, False, False, 0)
+
+        is_live = os.path.exists("/run/live/medium") or os.path.exists("/run/live/rootfs/filesystem.squashfs")
+        if is_live:
+            live_lbl = Gtk.Label(
+                label="Available after installing On Your Own to your disk. COSMIC stays your default desktop and login manager.",
+                xalign=0,
+            )
+            live_lbl.set_line_wrap(True)
+            live_lbl.get_style_context().add_class("app-desc")
+            de_card.pack_start(live_lbl, False, False, 0)
+        else:
+            free_gib = shutil.disk_usage("/").free / (1024 ** 3)
+            de_info = Gtk.Label(
+                label=f"Free space on /: {free_gib:.1f} GiB (requires >= 8.0 GiB). Keeps COSMIC and COSMIC Greeter as default; switch sessions from the login screen.",
+                xalign=0,
+            )
+            de_info.set_line_wrap(True)
+            de_info.get_style_context().add_class("app-desc")
+            de_card.pack_start(de_info, False, False, 0)
+
+            for de_key, de_label, de_pkg, de_desc in (
+                ("kde", "KDE Plasma", "kde-plasma-desktop", "Feature-rich desktop familiar to Windows users"),
+                ("gnome", "GNOME", "gnome-core", "Clean, modern, minimalist Wayland desktop"),
+            ):
+                chk = subprocess.run(
+                    ["dpkg-query", "-W", "-f=${Status}", de_pkg],
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.DEVNULL,
+                    text=True,
+                )
+                installed = "install ok installed" in (chk.stdout or "")
+                row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+                tbox = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=1)
+                nl = Gtk.Label(label=f"{de_label} ({'Installed' if installed else 'Not installed'})", xalign=0)
+                dl = Gtk.Label(label=de_desc, xalign=0)
+                dl.get_style_context().add_class("app-desc")
+                tbox.pack_start(nl, False, False, 0)
+                tbox.pack_start(dl, False, False, 0)
+                row.pack_start(tbox, True, True, 0)
+
+                if installed:
+                    rbtn = Gtk.Button(label=f"Remove {de_label}")
+                    rbtn.get_style_context().add_class("quick-btn")
+                    rbtn.connect("clicked", lambda _b, k=de_key: self.on_manage_desktop("remove", k))
+                    row.pack_end(rbtn, False, False, 0)
+                else:
+                    ibtn = Gtk.Button(label=f"Install {de_label}")
+                    ibtn.get_style_context().add_class("primary-btn")
+                    ibtn.set_sensitive(free_gib >= 8.0)
+                    ibtn.connect("clicked", lambda _b, k=de_key: self.on_manage_desktop("install", k))
+                    row.pack_end(ibtn, False, False, 0)
+                de_card.pack_start(row, False, False, 0)
+
+        content.pack_start(de_card, False, False, 0)
 
         # Bottom action bar
         bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
@@ -345,6 +406,27 @@ class WelcomeWindow(Gtk.Window):
 
         run_in_terminal("\n".join(lines) + "\n")
         self.status_lbl.set_text("Installer terminal launched!")
+
+    def on_manage_desktop(self, action, de):
+        if action not in ("install", "remove") or de not in ("kde", "gnome"):
+            return
+        label = "KDE Plasma" if de == "kde" else "GNOME"
+        verb = "Installing" if action == "install" else "Removing"
+        lines = [
+            "#!/bin/sh",
+            f'echo "=== On Your Own — {verb} {label} ==="',
+            'echo ""',
+            f"sudo /usr/local/bin/oyo-manage-desktop {action} {de}",
+            'STATUS=$?',
+            'echo ""',
+            'if [ "$STATUS" -eq 0 ]; then',
+            '    echo "Done! Reopen the Welcome app to see updated desktop status."',
+            'else',
+            '    echo "Operation failed (exit code $STATUS). Check /var/log/on-your-own-desktop-manager.log"',
+            'fi',
+        ]
+        run_in_terminal("\n".join(lines) + "\n")
+        self.status_lbl.set_text(f"{verb} {label} in terminal...")
 
 
 def main():

@@ -1,0 +1,120 @@
+#!/usr/bin/env bash
+# On Your Own — Add/Remove optional Desktop Environments (KDE Plasma or GNOME)
+# Intended for INSTALLED systems only; keeps COSMIC and cosmic-greeter as default.
+set -uo pipefail
+
+MIN_FREE_BYTES=$((8 * 1024 * 1024 * 1024)) # 8 GiB
+LOG_FILE="/var/log/on-your-own-desktop-manager.log"
+
+is_live() {
+    [ -d /run/live/medium ] || [ -e /run/live/rootfs/filesystem.squashfs ]
+}
+
+pkg_installed() {
+    dpkg-query -W -f='${Status}\n' "$1" 2>/dev/null | grep -q "install ok installed"
+}
+
+keep_cosmic_greeter_default() {
+    echo "-> Keeping COSMIC Greeter (cosmic-greeter) as default login manager..."
+    if [ -f /usr/lib/systemd/system/cosmic-greeter.service ]; then
+        systemctl disable sddm.service gdm3.service gdm.service lightdm.service 2>/dev/null || true
+        ln -sf /usr/lib/systemd/system/cosmic-greeter.service /etc/systemd/system/display-manager.service
+        systemctl enable cosmic-greeter.service 2>/dev/null || true
+        echo "cosmic-greeter" > /etc/X11/default-display-manager 2>/dev/null || true
+    fi
+    if command -v debconf-set-selections >/dev/null 2>&1; then
+        printf "sddm shared/default-x-display-manager select cosmic-greeter\n" | debconf-set-selections 2>/dev/null || true
+        printf "gdm3 shared/default-x-display-manager select cosmic-greeter\n" | debconf-set-selections 2>/dev/null || true
+    fi
+    # Ensure COSMIC remains default graphical target & session
+    systemctl set-default graphical.target 2>/dev/null || true
+    if [ -f /usr/share/wayland-sessions/cosmic.desktop ]; then
+        echo "-> Verified COSMIC session exists (/usr/share/wayland-sessions/cosmic.desktop)."
+    fi
+    echo "-> Available login sessions:"
+    ls -1 /usr/share/wayland-sessions/*.desktop /usr/share/xsessions/*.desktop 2>/dev/null || true
+}
+
+check_free_space() {
+    local avail
+    avail="$(df -PB1 / | awk 'NR==2 {print $4}')"
+    local avail_gib
+    avail_gib="$(awk "BEGIN {printf \"%.1f\", ${avail}/1073741824}")"
+    echo "Free disk space on /: ${avail_gib} GiB (minimum required: 8.0 GiB)"
+    if [ "${avail:-0}" -lt "$MIN_FREE_BYTES" ]; then
+        echo "ERROR: Not enough free disk space on / (${avail_gib} GiB free, need at least 8.0 GiB)." >&2
+        exit 2
+    fi
+}
+
+require_root() {
+    if [ "$(id -u)" -ne 0 ]; then
+        echo "ERROR: Please run with sudo." >&2
+        exit 1
+    fi
+}
+
+ACTION="${1:-status}"
+DE="${2:-}"
+
+case "$ACTION" in
+    status)
+        if is_live; then
+            echo "MODE=live"
+        else
+            echo "MODE=installed"
+        fi
+        pkg_installed kde-plasma-desktop && echo "KDE=installed" || echo "KDE=absent"
+        pkg_installed gnome-core && echo "GNOME=installed" || echo "GNOME=absent"
+        echo "FREE_BYTES=$(df -PB1 / | awk 'NR==2 {print $4}')"
+        echo "DISPLAY_MANAGER=$(readlink -f /etc/systemd/system/display-manager.service 2>/dev/null || echo unknown)"
+        exit 0
+        ;;
+    install)
+        require_root
+        if is_live; then
+            echo "ERROR: Add Desktop is only available on an installed On Your Own system, not the Live USB." >&2
+            exit 3
+        fi
+        case "$DE" in
+            kde)   META="kde-plasma-desktop"; LABEL="KDE Plasma" ;;
+            gnome) META="gnome-core"; LABEL="GNOME" ;;
+            *)     echo "Usage: $0 install <kde|gnome>" >&2; exit 1 ;;
+        esac
+        exec > >(tee -a "$LOG_FILE") 2>&1
+        echo "=== [$(date -Is)] Installing $LABEL ($META) ==="
+        check_free_space
+        # Preseed display manager BEFORE apt runs so debconf never switches away from cosmic-greeter
+        printf "sddm shared/default-x-display-manager select cosmic-greeter\n" | debconf-set-selections 2>/dev/null || true
+        printf "gdm3 shared/default-x-display-manager select cosmic-greeter\n" | debconf-set-selections 2>/dev/null || true
+        apt-get update
+        DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "$META"
+        keep_cosmic_greeter_default
+        echo "=== $LABEL installed! Log out and click the session icon on the COSMIC login screen to switch. ==="
+        ;;
+    remove)
+        require_root
+        if is_live; then
+            echo "ERROR: Remove Desktop is only available on an installed system." >&2
+            exit 3
+        fi
+        case "$DE" in
+            kde)   META="kde-plasma-desktop"; EXTRA="sddm"; LABEL="KDE Plasma" ;;
+            gnome) META="gnome-core"; EXTRA="gdm3"; LABEL="GNOME" ;;
+            *)     echo "Usage: $0 remove <kde|gnome>" >&2; exit 1 ;;
+        esac
+        exec > >(tee -a "$LOG_FILE") 2>&1
+        echo "=== [$(date -Is)] Removing $LABEL ($META) ==="
+        DEBIAN_FRONTEND=noninteractive apt-get remove -y "$META" || true
+        if pkg_installed "$EXTRA"; then
+            DEBIAN_FRONTEND=noninteractive apt-get remove -y "$EXTRA" || true
+        fi
+        DEBIAN_FRONTEND=noninteractive apt-get autoremove -y --purge || true
+        keep_cosmic_greeter_default
+        echo "=== $LABEL removed! COSMIC and cosmic-greeter remain intact. ==="
+        ;;
+    *)
+        echo "Usage: $0 <status|install|remove> [kde|gnome]" >&2
+        exit 1
+        ;;
+esac

@@ -27,19 +27,32 @@ systemctl set-default graphical.target || true
 chmod -R a+rX /usr/share/backgrounds/on-your-own || true
 chmod -R a+rX /etc/skel/.config/cosmic || true
 chmod +x /usr/local/bin/oyo-vlc-launch || true
+chmod +x /usr/local/bin/oyo-manage-desktop || true
+chmod +x /usr/local/sbin/oyo-sync-greeter-bg || true
 
-# Apply On Your Own wallpaper and dark theme to COSMIC Greeter login screen
+# Pre-seed COSMIC Greeter login-background cache (cosmic-greeter reads /var/cache/systemd/home/<user>/login-background;
+# see pop-os/cosmic-greeter#595).
+mkdir -p /var/cache/systemd/home/user
+cp /usr/share/backgrounds/on-your-own/wallpaper.jpg /var/cache/systemd/home/user/login-background
+chmod 0755 /var/cache/systemd/home /var/cache/systemd/home/user
+chmod 0644 /var/cache/systemd/home/user/login-background
+/usr/local/sbin/oyo-sync-greeter-bg || true
+
+# Apply On Your Own Aqua wallpaper and dark theme to COSMIC Greeter
 if id cosmic-greeter >/dev/null 2>&1; then
     GREETER_COSMIC="/var/lib/cosmic-greeter/.config/cosmic"
     mkdir -p "$GREETER_COSMIC/com.system76.CosmicBackground/v1" \
              "$GREETER_COSMIC/com.system76.CosmicTheme.Mode/v1" \
-             "$GREETER_COSMIC/com.system76.CosmicTheme.Dark.Builder/v1"
+             "$GREETER_COSMIC/com.system76.CosmicTheme.Dark.Builder/v1" \
+             "$GREETER_COSMIC/com.system76.CosmicTheme.Dark.Builder/v2"
     cp /etc/skel/.config/cosmic/com.system76.CosmicBackground/v1/all \
        "$GREETER_COSMIC/com.system76.CosmicBackground/v1/all"
     cp /etc/skel/.config/cosmic/com.system76.CosmicTheme.Mode/v1/is_dark \
        "$GREETER_COSMIC/com.system76.CosmicTheme.Mode/v1/is_dark"
     cp /etc/skel/.config/cosmic/com.system76.CosmicTheme.Dark.Builder/v1/accent \
        "$GREETER_COSMIC/com.system76.CosmicTheme.Dark.Builder/v1/accent"
+    cp /etc/skel/.config/cosmic/com.system76.CosmicTheme.Dark.Builder/v2/accent \
+       "$GREETER_COSMIC/com.system76.CosmicTheme.Dark.Builder/v2/accent"
     chown -R cosmic-greeter:cosmic-greeter /var/lib/cosmic-greeter/.config
     chmod -R a+rX /var/lib/cosmic-greeter/.config
 fi

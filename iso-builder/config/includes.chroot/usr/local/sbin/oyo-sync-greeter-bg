@@ -1,0 +1,23 @@
+#!/bin/sh
+# Sync On Your Own default wallpaper into /var/cache/systemd/home/<user>/login-background
+# so cosmic-greeter displays branded wallpaper before anyone logs in (see pop-os/cosmic-greeter#595).
+set -e
+
+DEFAULT_BG="/usr/share/backgrounds/on-your-own/wallpaper.jpg"
+CACHE_ROOT="/var/cache/systemd/home"
+
+[ -f "$DEFAULT_BG" ] || exit 0
+mkdir -p "$CACHE_ROOT"
+chmod 0755 "$CACHE_ROOT"
+
+# Populate for any regular user (uid >= 1000, excluding nobody) who has no login-background yet
+awk -F: '$3 >= 1000 && $3 < 65534 {print $1}' /etc/passwd | while IFS= read -r uname; do
+    [ -n "$uname" ] || continue
+    udir="$CACHE_ROOT/$uname"
+    mkdir -p "$udir"
+    chmod 0755 "$udir"
+    if [ ! -e "$udir/login-background" ]; then
+        cp "$DEFAULT_BG" "$udir/login-background"
+        chmod 0644 "$udir/login-background"
+    fi
+done

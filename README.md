@@ -1,13 +1,21 @@
-# On Your Own Linux 1.2.3
+# On Your Own Linux 1.3
 
-A custom, beginner-friendly, all-round **Debian Testing (`forky`, amd64)** live & installable Linux distribution featuring the **COSMIC desktop (`1.12.0`)**, **direct Windows `.exe` → Proton launching (`umu-launcher 1.4.4`)**, and **`live-build`**.
+A custom, beginner-friendly, all-round **Debian Testing (`forky`, amd64)** live & installable Linux distribution featuring the **COSMIC desktop (`1.12.0`)**, **original Aqua-inspired styling**, **Brave Browser (default)**, **direct Windows `.exe` → Proton launching (`umu-launcher 1.4.4`)**, and **`live-build`**.
 
-> **Public Download (no login required):** [GitHub Releases — Latest (`v1.2.3`)](https://github.com/bajai7457-ux/on-my-own/releases/latest)
-> *(Because GitHub Releases limits individual files to 2 GiB, download all `on-your-own-1.2.3-amd64.iso.part-*` files + `.sha256` and combine them using the instructions on the Release page.)*
+> **Public Download (no login required):** [GitHub Releases — Latest (`v1.3`)](https://github.com/bajai7457-ux/on-my-own/releases/latest)
+> *(Because GitHub Releases limits individual files to 2 GiB, download all `on-your-own-1.3-amd64.iso.part-*` files + `.sha256` and combine them using the instructions on the Release page.)*
 
 > **Safety Warning:** Always test newly built `.iso` images inside **QEMU** or **VirtualBox** first. Flashing an ISO to a USB drive or running the Calamares installer on a physical disk will **permanently erase all data** on the selected drive.
 
 ---
+
+## New in 1.3
+
+- **Original Aqua-inspired COSMIC look:** Translucent frosted top bar, centered floating rounded bottom dock, rounded window corners, openly licensed **Papirus** icon theme (GPL-3.0), and an original Aqua glass-wave wallpaper (no Apple logos, icons, or wallpapers). *(Native right-side COSMIC window buttons retained; upstream COSMIC `1.12.0` does not support left-side window buttons, global menu bars, or dock magnification.)*
+- **Add Desktop (installed systems only):** Welcome app lets installed users add or remove **KDE Plasma** or **GNOME** via `/usr/local/bin/oyo-manage-desktop` while keeping **COSMIC** and **COSMIC Greeter** default, with an 8 GiB free-space check.
+- **Brave Browser (official repo, default):** Installed from Brave's official APT repo (`brave-browser-release.sources`) and configured as default browser alongside Firefox ESR. *Legal note: Check Brave's [Terms of Use](https://brave.com/terms-of-use/) before publicly redistributing binaries or logos inside custom ISOs.*
+- **Greeter wallpaper & display fixes:** Seeds `/var/cache/systemd/home/<user>/login-background` (plus `ExecStartPre` drop-in), fixes GRUB `icon_height` typo / `timeout_style=menu` / `gfxpayload=text`, and adds conditional `WGPU_BACKEND=gl` on `virtio-pci` VMs.
+- **Battery / power-profile status:** Awaiting real Acer diagnostic output before changing battery/power packages.
 
 ## Fixed in 1.2.3
 
