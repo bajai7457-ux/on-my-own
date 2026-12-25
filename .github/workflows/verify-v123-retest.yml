@@ -1,0 +1,368 @@
+name: Focused v1.2.3 Retest (Greeter, Apps, VLC, Proton Logs, Files GUI)
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        required: false
+        default: "v1.2.3"
+
+permissions:
+  contents: read
+
+jobs:
+  retest-v123:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+
+    steps:
+      - name: Free disk space & verify KVM
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          if [ -e /dev/kvm ]; then
+            echo "KVM=available" >> "$GITHUB_ENV"
+            sudo chmod 666 /dev/kvm
+          else
+            echo "KVM=unavailable" >> "$GITHUB_ENV"
+          fi
+
+      - name: Install QEMU, OVMF, mingw-w64, ImageMagick & ffmpeg
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq qemu-system-x86 ovmf mingw-w64 imagemagick ffmpeg
+
+      - name: Download & recombine v1.2.3 ISO
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ inputs.release_tag || 'v1.2.3' }}
+        run: |
+          mkdir -p /tmp/r3/dl /tmp/r3/out /tmp/r3/assets
+          gh release download "$TAG" -R "${{ github.repository }}" -D /tmp/r3/dl --pattern "*.iso.*"
+          SHA_FILE=$(ls /tmp/r3/dl/*.iso.sha256 | head -n1)
+          ISO_NAME=$(awk '{print $2}' "$SHA_FILE")
+          echo "ISO_NAME=$ISO_NAME" >> "$GITHUB_ENV"
+          cat /tmp/r3/dl/${ISO_NAME}.part-* > "/tmp/r3/${ISO_NAME}"
+          (cd /tmp/r3 && cp "$SHA_FILE" . && sha256sum -c "$(basename "$SHA_FILE")")
+          rm -rf /tmp/r3/dl
+
+      - name: Build safe 64/32-bit EXEs (same stdio test as v1.2.2), video & guest runner
+        run: |
+          cat <<'CEOF' > /tmp/r3/assets/hello_template.c
+          #include <stdio.h>
+          int main(void) {
+              FILE *f = fopen(OUTFILE, "w");
+              if (!f) return 2;
+              fprintf(f, "%s\n", MARKER);
+              fclose(f);
+              return 0;
+          }
+          CEOF
+          x86_64-w64-mingw32-gcc -O2 '-DOUTFILE="oyo64_ok.txt"' '-DMARKER="OYO_PROTON_64BIT_OK"' /tmp/r3/assets/hello_template.c -o /tmp/r3/assets/hello64.exe
+          i686-w64-mingw32-gcc -O2 '-DOUTFILE="oyo32_ok.txt"' '-DMARKER="OYO_PROTON_32BIT_OK"' /tmp/r3/assets/hello_template.c -o /tmp/r3/assets/hello32.exe
+          file /tmp/r3/assets/hello64.exe /tmp/r3/assets/hello32.exe
+
+          ffmpeg -y -loglevel error \
+            -f lavfi -i "testsrc2=duration=25:size=1280x720:rate=30" \
+            -f lavfi -i "sine=frequency=440:duration=25" \
+            -c:v libx264 -pix_fmt yuv420p -c:a aac -shortest \
+            /tmp/r3/assets/sample.mp4
+
+          cat <<'TEOF' > /tmp/r3/assets/demo-doc.txt
+          On Your Own Linux 1.2.3 — LibreOffice Writer GTK3 Verification Document
+
+          Native GTK3 VCL plugin should have no translucent Xwayland border artifact!
+          TEOF
+
+          cat <<'EOF' > /tmp/r3/assets/run_r3.sh
+          #!/usr/bin/env bash
+          set -uo pipefail
+          log() { sudo sh -c "printf '%s\n' '$1' > /dev/ttyS0"; }
+          mkdir -p "$HOME/Videos" "$HOME/Documents" "$HOME/Desktop/Test 64 Bit" "$HOME/Desktop/Test 32 Bit"
+          cp /mnt/sample.mp4 "$HOME/Videos/sample.mp4"
+          cp /mnt/demo-doc.txt "$HOME/Documents/demo-doc.txt"
+          cp /mnt/hello64.exe "$HOME/Desktop/Test 64 Bit/hello64.exe"
+          cp /mnt/hello32.exe "$HOME/Desktop/Test 32 Bit/hello32.exe"
+
+          # --- Verify actual DISPLAY/XAUTHORITY/DRI3 inside user terminal ---
+          sudo sh -c "{
+            echo '===USER_ENV==='
+            echo \"DISPLAY=\${DISPLAY:-}\"
+            echo \"WAYLAND_DISPLAY=\${WAYLAND_DISPLAY:-}\"
+            echo \"XAUTHORITY=\${XAUTHORITY:-}\"
+          } > /dev/ttyS0"
+          { echo "===DRI3_AS_USER==="; xdpyinfo -queryExtensions 2>&1 | grep -i dri || echo NO_DRI_EXT; glxinfo -B 2>&1 | head -n 15 || true; } | sudo tee /dev/ttyS0 >/dev/null
+
+          # --- Test 4a: Firefox ESR (WAIT 6s AFTER SNAP before killing!) ---
+          firefox-esr >/tmp/ff.log 2>&1 &
+          sleep 14
+          log "SNAP|r3_firefox"
+          sleep 6
+          pkill -9 firefox-esr 2>/dev/null || pkill -9 firefox 2>/dev/null || true
+          sleep 2
+
+          # --- Test 4b: LibreOffice Writer GTK3 (WAIT 6s AFTER SNAP before killing!) ---
+          libreoffice --norestore --writer "$HOME/Documents/demo-doc.txt" >/tmp/lo.log 2>&1 &
+          sleep 15
+          log "SNAP|r3_libreoffice_gtk3"
+          sleep 6
+          { echo "===LO_VCL==="; grep -m 3 vclplug /proc/$(pgrep -f soffice.bin | head -n1)/maps 2>/dev/null || echo NO_SOFFICE; } | sudo tee /dev/ttyS0 >/dev/null
+          pkill -9 soffice.bin 2>/dev/null || true
+          sleep 2
+
+          # --- Test 2: oyo-vlc-launch (WAIT 6s AFTER SNAP before killing!) ---
+          /usr/local/bin/oyo-vlc-launch --no-video-title-show --loop "$HOME/Videos/sample.mp4" >/tmp/vlc_wrap.log 2>&1 &
+          sleep 14
+          log "SNAP|r3_vlc_launcher"
+          sleep 6
+          { echo "===VLC_LAUNCHER==="; pgrep -a vlc || echo VLC_NOT_RUNNING; tail -n 20 /tmp/vlc_wrap.log; } | sudo tee /dev/ttyS0 >/dev/null
+          pkill -9 vlc 2>/dev/null || true
+          sleep 2
+
+          # --- Test 4c: COSMIC Files GUI create / rename / move / delete ---
+          rm -rf "$HOME/oyo-gui-folder" "$HOME/oyo-gui-renamed" "$HOME/Documents/oyo-gui-renamed" "$HOME/.local/share/Trash/files/"*
+          cp /mnt/demo-doc.txt "$HOME/demo-doc.txt"
+          cosmic-files "$HOME" >/tmp/files.log 2>&1 &
+          sleep 5
+          log "ACT|files_gui"
+          sleep 32
+          {
+            echo "===FILES_GUI_RESULT==="
+            ls -la "$HOME/" | grep -E "oyo-gui|demo-doc" || echo NO_OYO_IN_HOME
+            ls -la "$HOME/Documents/" | grep -E "oyo-gui" || echo NO_OYO_IN_DOCS
+            ls -la "$HOME/.local/share/Trash/files/" 2>/dev/null || echo EMPTY_TRASH
+          } | sudo tee /dev/ttyS0 >/dev/null
+          pkill -9 cosmic-files 2>/dev/null || true
+          sleep 2
+
+          # --- Test 1/4: Proton 64-bit & 32-bit regression check WITH FULL LAUNCHER LOGS ---
+          echo "=== PROTON 64-BIT & 32-BIT ==="
+          rm -f "$HOME/Desktop/Test 64 Bit/oyo64_ok.txt" "$HOME/Desktop/Test 32 Bit/oyo32_ok.txt"
+          timeout 240 /usr/local/bin/oyo-run-exe "$HOME/Desktop/Test 64 Bit/hello64.exe"
+          RC64=$?
+          timeout 150 /usr/local/bin/oyo-run-exe "$HOME/Desktop/Test 32 Bit/hello32.exe"
+          RC32=$?
+          {
+            echo "===PROTON_RESULTS==="
+            echo "RC64=$RC64"
+            ls -la "$HOME/Desktop/Test 64 Bit/"
+            [ -f "$HOME/Desktop/Test 64 Bit/oyo64_ok.txt" ] && echo "FILE64=$(cat "$HOME/Desktop/Test 64 Bit/oyo64_ok.txt")" || echo "FILE64=MISSING"
+            echo "RC32=$RC32"
+            ls -la "$HOME/Desktop/Test 32 Bit/"
+            [ -f "$HOME/Desktop/Test 32 Bit/oyo32_ok.txt" ] && echo "FILE32=$(cat "$HOME/Desktop/Test 32 Bit/oyo32_ok.txt")" || echo "FILE32=MISSING"
+            echo "===PREFIXES==="
+            ls -la "$HOME/.local/share/oyo-exe-prefixes/"
+            echo "===LAUNCHER_LOGS==="
+            for lf in "$HOME/.local/state/on-your-own/exe-launcher/"*.log; do
+              echo ">>> $lf <<<"
+              tail -n 45 "$lf"
+            done
+          } | tee /tmp/r3_proton_summary.txt | sudo tee /dev/ttyS0 >/dev/null
+          echo "DONE! RC64=$RC64 RC32=$RC32"
+          cat /tmp/r3_proton_summary.txt | grep -E "RC64|RC32|FILE64|FILE32"
+          sleep 2
+          log "SNAP|r3_proton"
+          sleep 5
+          sudo poweroff
+          EOF
+          chmod 0755 /tmp/r3/assets/run_r3.sh
+
+          truncate -s 32M /tmp/r3/assets.img
+          mkfs.ext4 -q -F -L oyor3 /tmp/r3/assets.img
+          mkdir -p /tmp/r3/mnt
+          sudo mount -o loop /tmp/r3/assets.img /tmp/r3/mnt
+          sudo cp /tmp/r3/assets/hello64.exe /tmp/r3/assets/hello32.exe /tmp/r3/assets/sample.mp4 /tmp/r3/assets/demo-doc.txt /tmp/r3/assets/run_r3.sh /tmp/r3/mnt/
+          sudo chmod 0755 /tmp/r3/mnt/run_r3.sh
+          sudo umount /tmp/r3/mnt
+
+      - name: Write QMP/monitor helper
+        run: |
+          cat <<'PYEOF' > /tmp/r3/qctl.py
+          import json, socket, sys, time
+          MON, QMP = "/tmp/r3/mon.sock", "/tmp/r3/qmp.sock"
+          KEYMAP = {
+              " ": "spc", "\n": "ret", "-": "minus", "_": "shift-minus",
+              ".": "dot", "/": "slash", ":": "shift-semicolon", ";": "semicolon",
+              "=": "equal", ">": "shift-dot", "<": "shift-comma", "'": "apostrophe",
+              '"': "shift-apostrophe", ",": "comma", "\\": "backslash",
+              "|": "shift-backslash", "&": "shift-7", "$": "shift-4",
+              "~": "shift-grave_accent", "+": "shift-equal", "(": "shift-9",
+              ")": "shift-0", "[": "bracket_left", "]": "bracket_right",
+              "{": "shift-bracket_left", "}": "shift-bracket_right",
+              "!": "shift-1", "@": "shift-2", "#": "shift-3", "%": "shift-5",
+              "^": "shift-6", "*": "shift-8", "?": "shift-slash", "`": "grave_accent",
+          }
+          def mon_cmd(line, wait=0.12):
+              for _ in range(8):
+                  try:
+                      s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                      s.settimeout(10); s.connect(MON)
+                      try: s.recv(4096)
+                      except Exception: pass
+                      s.sendall((line + "\n").encode()); time.sleep(wait)
+                      try: s.recv(4096)
+                      except Exception: pass
+                      s.close(); return
+                  except Exception as e:
+                      last = e; time.sleep(0.4)
+              raise last
+          def qmp_click(x, y, button="left", w=1920, h=1080):
+              ax = int(round(x * 32767 / (w - 1)))
+              ay = int(round(y * 32767 / (h - 1)))
+              s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+              s.settimeout(10); s.connect(QMP); f = s.makefile("rwb")
+              f.readline(); f.write(b'{"execute":"qmp_capabilities"}\n'); f.flush(); f.readline()
+              def send(ev):
+                  f.write((json.dumps({"execute":"input-send-event","arguments":{"events":ev}})+"\n").encode())
+                  f.flush(); f.readline()
+              send([{"type":"abs","data":{"axis":"x","value":ax}},{"type":"abs","data":{"axis":"y","value":ay}}])
+              time.sleep(0.2)
+              send([{"type":"btn","data":{"down":True,"button":button}}])
+              time.sleep(0.1)
+              send([{"type":"btn","data":{"down":False,"button":button}}])
+              time.sleep(0.2); f.close(); s.close()
+          def type_str(text, delay=0.04):
+              for ch in text:
+                  if ch in KEYMAP: k = KEYMAP[ch]
+                  elif ch.isupper(): k = "shift-" + ch.lower()
+                  else: k = ch
+                  mon_cmd(f"sendkey {k}", wait=delay)
+          def ppm_stats(path):
+              with open(path, "rb") as f: raw = f.read()
+              pos = 0; header = []
+              while len(header) < 3:
+                  nl = raw.index(b"\n", pos); tok = raw[pos:nl].strip(); pos = nl + 1
+                  if not tok.startswith(b"#"): header.append(tok)
+              w, h = map(int, header[1].split()); data = raw[pos:]
+              def px(x, y):
+                  i = (y * w + x) * 3; return (data[i], data[i+1], data[i+2])
+              return w, h, px(100, 100), px(200, 800), px(960, 15)
+          mode = sys.argv[1]
+          if mode == "dump": mon_cmd(f"screendump {sys.argv[2]}", wait=0.7)
+          elif mode == "key": mon_cmd(f"sendkey {sys.argv[2]}", wait=0.25)
+          elif mode == "click": qmp_click(int(sys.argv[2]), int(sys.argv[3]), sys.argv[4] if len(sys.argv)>4 else "left")
+          elif mode == "type":
+              delay = float(sys.argv[4]) if len(sys.argv) > 4 else 0.04
+              type_str(sys.argv[2], delay=delay)
+              if len(sys.argv) > 3 and sys.argv[3] == "ret": mon_cmd("sendkey ret", wait=0.25)
+          elif mode == "wait_greeter":
+              tmp = "/tmp/r3/probe.ppm"
+              for s in range(int(sys.argv[2])):
+                  mon_cmd(f"screendump {tmp}", wait=0.4)
+                  try:
+                      w, h, p1, p2, pt = ppm_stats(tmp)
+                      # cosmic-greeter uses purple space wallpaper; wait specifically for it (skip Plymouth!)
+                      if w >= 1280 and p1[0] > p1[1] + 6 and p1[2] > p1[1] + 6 and pt[0] > pt[1] + 6:
+                          print(f"GREETER_OK at {s}", flush=True); sys.exit(0)
+                  except Exception: pass
+                  time.sleep(1.5)
+              sys.exit(1)
+          elif mode == "wait_desktop":
+              tmp = "/tmp/r3/probe.ppm"
+              for s in range(int(sys.argv[2])):
+                  mon_cmd(f"screendump {tmp}", wait=0.4)
+                  try:
+                      w, h, p1, p2, pt = ppm_stats(tmp)
+                      if w >= 1280 and p1[2] > p1[1] > p1[0] and p2[1] > p2[0] + 20 and p2[2] > p2[0] + 30:
+                          print(f"DESKTOP_OK at {s}", flush=True); sys.exit(0)
+                  except Exception: pass
+                  time.sleep(1.5)
+              sys.exit(1)
+          elif mode == "quit": mon_cmd("quit", wait=0.4)
+          PYEOF
+
+      - name: Run focused v1.2.3 retest
+        run: |
+          ISO="/tmp/r3/${ISO_NAME}"
+          OUT="/tmp/r3/out"
+          SERIAL="$OUT/serial_live.log"
+          CTL="python3 /tmp/r3/qctl.py"
+          KVM_FLAG=""
+          [ "${KVM}" = "available" ] && KVM_FLAG="-enable-kvm -cpu host"
+          : > "$SERIAL"
+          rm -f /tmp/r3/mon.sock /tmp/r3/qmp.sock
+          qemu-system-x86_64 $KVM_FLAG -m 8192 -smp 4 \
+            -device virtio-vga,xres=1920,yres=1080 \
+            -bios /usr/share/ovmf/OVMF.fd \
+            -cdrom "$ISO" -boot d \
+            -drive file=/tmp/r3/assets.img,format=raw,if=virtio,readonly=on \
+            -audiodev none,id=snd0 -device ich9-intel-hda -device hda-duplex,audiodev=snd0 \
+            -usb -device usb-tablet \
+            -display none \
+            -serial file:"$SERIAL" \
+            -monitor unix:/tmp/r3/mon.sock,server,nowait \
+            -qmp unix:/tmp/r3/qmp.sock,server,nowait \
+            -no-reboot 2>"$OUT/qemu_live.err" &
+          QPID=$!
+
+          for i in $(seq 1 25); do [ -S /tmp/r3/mon.sock ] && [ -S /tmp/r3/qmp.sock ] && break; sleep 1; done
+          $CTL wait_greeter 120
+          sleep 3
+          $CTL dump "$OUT/r3_greeter.ppm"
+          $CTL type "live" ret 0.12
+          if ! $CTL wait_desktop 30; then
+            $CTL key ctrl-a; $CTL key backspace; $CTL type "live" ret 0.12
+            $CTL wait_desktop 30
+          fi
+          sleep 8
+          $CTL key alt-f4; sleep 1.5
+          $CTL key meta_l-t; sleep 2.5
+          $CTL type 'sudo mount -o ro /dev/vda /mnt && /mnt/run_r3.sh' ret 0.025
+
+          SEEN=""
+          for tick in $(seq 1 700); do
+            if [ -f "$SERIAL" ]; then
+              while IFS= read -r line; do
+                line="${line%$'\r'}"
+                case "$line" in
+                  ACT\|files_gui)
+                    if ! echo "$SEEN" | grep -q ":files_gui:"; then
+                      SEEN="${SEEN}:files_gui:"
+                      # Create folder
+                      $CTL click 960 500; sleep 0.5
+                      $CTL key ctrl-shift-n; sleep 1.2
+                      $CTL type 'oyo-gui-folder' ret 0.05; sleep 1.5
+                      $CTL dump "$OUT/r3_files_1_created.ppm"
+                      # Rename via F2
+                      $CTL key f2; sleep 1.0
+                      $CTL key ctrl-a; $CTL key backspace
+                      $CTL type 'oyo-gui-renamed' ret 0.05; sleep 1.5
+                      $CTL dump "$OUT/r3_files_2_renamed.ppm"
+                      # Cut & Move into Documents (sidebar click measured in v1.2.2!)
+                      $CTL key ctrl-x; sleep 0.8
+                      $CTL click 590 336; sleep 1.8
+                      $CTL key ctrl-v; sleep 2.0
+                      $CTL dump "$OUT/r3_files_3_moved.ppm"
+                      # Go back to Home and Delete demo-doc.txt
+                      $CTL click 590 250; sleep 1.8
+                      $CTL click 960 400; sleep 0.6
+                      $CTL key end; sleep 0.5
+                      $CTL key delete; sleep 1.8
+                      $CTL dump "$OUT/r3_files_4_deleted.ppm"
+                    fi ;;
+                  SNAP\|*)
+                    sn=$(echo "$line" | cut -d'|' -f2)
+                    if ! echo "$SEEN" | grep -q ":$sn:"; then
+                      SEEN="${SEEN}:$sn:"
+                      $CTL dump "$OUT/${sn}.ppm" 2>/dev/null || true
+                    fi ;;
+                esac
+              done < "$SERIAL"
+            fi
+            kill -0 "$QPID" 2>/dev/null || break
+            sleep 1
+          done
+          wait "$QPID" 2>/dev/null || true
+
+          for f in "$OUT"/*.ppm; do
+            [ -f "$f" ] && convert "$f" "${f%.ppm}.png" && rm -f "$f"
+          done
+          echo "=== SERIAL LIVE ==="
+          cat "$SERIAL" || true
+
+      - name: Upload focused v1.2.3 retest artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: on-your-own-1.2.3-retest
+          path: /tmp/r3/out/
+          retention-days: 30
