@@ -53,3 +53,71 @@ fi
 
 # Ensure Calamares brand icon & logo exist and are world-readable
 chmod -R a+rX /etc/calamares/branding/on-your-own || true
+
+# Fix Calamares UEFI fallback bootloader bug:
+# Upstream bootloader/main.py only runs shutil.copy2(grubx64.efi -> BOOTX64.EFI)
+# without running `grub-install --removable` or creating EFI/BOOT/grub.cfg.
+# On NVRAM-less / fresh UEFI variables, firmware boots EFI/BOOT/BOOTX64.EFI
+# and drops to `grub>`. Install a real removable-path bootloader instead.
+BOOTLOADER_PY="/usr/lib/x86_64-linux-gnu/calamares/modules/bootloader/main.py"
+if [ -f "$BOOTLOADER_PY" ]; then
+    python3 - "$BOOTLOADER_PY" <<'PYEOF'
+import sys
+
+path = sys.argv[1]
+with open(path, "r", encoding="utf-8") as f:
+    src = f.read()
+
+old_block = """        if libcalamares.job.configuration.get(fallback, True):
+            libcalamares.utils.debug("  .. installing '{!s}' fallback firmware".format(efi_boot_file))
+            efi_file_source = os.path.join(install_efi_directory_firmware,
+                                           efi_bootloader_id,
+                                           efi_grub_file)
+            efi_file_target = os.path.join(install_efi_boot_directory, efi_boot_file)
+
+            shutil.copy2(efi_file_source, efi_file_target)"""
+
+new_block = """        if libcalamares.job.configuration.get(fallback, True):
+            libcalamares.utils.debug("  .. installing '{!s}' removable fallback bootloader via grub-install --removable".format(efi_boot_file))
+            removable_cmd = [
+                libcalamares.job.configuration["grubInstall"],
+                "--target=" + efi_target,
+                "--efi-directory=" + efi_directory,
+                "--removable",
+                "--no-nvram",
+                "--force"]
+            if any([is_zfs_root(partition) for partition in partitions]):
+                check_target_env_call(["sh", "-c", "ZPOOL_VDEV_NAME_PATH=1 " + " ".join(removable_cmd)])
+            else:
+                check_target_env_call(removable_cmd)
+
+            # Ensure EFI/BOOT/grub.cfg exists so BOOTX64.EFI can always locate /boot/grub/grub.cfg
+            fallback_cfg_target = os.path.join(install_efi_boot_directory, "grub.cfg")
+            source_cfg = os.path.join(install_efi_directory_firmware, efi_bootloader_id, "grub.cfg")
+            if not os.path.exists(fallback_cfg_target) and os.path.exists(source_cfg):
+                shutil.copy2(source_cfg, fallback_cfg_target)
+            elif not os.path.exists(fallback_cfg_target):
+                try:
+                    boot_uuid = check_target_env_output(["grub-probe", "--target=fs_uuid", "/boot"]).strip()
+                    boot_rel = "/grub/grub.cfg" if any(p.get("mountPoint") == "/boot" for p in partitions) else "/boot/grub/grub.cfg"
+                    with open(fallback_cfg_target, "w", encoding="utf-8") as cfg_f:
+                        cfg_f.write(
+                            f"search.fs_uuid {boot_uuid} root\\n"
+                            f"set prefix=($root){boot_rel.rsplit('/', 1)[0]}\\n"
+                            f"configfile $prefix/grub.cfg\\n"
+                        )
+                    libcalamares.utils.debug(f"  .. generated fallback {fallback_cfg_target} for UUID {boot_uuid}")
+                except Exception as exc:
+                    libcalamares.utils.warning(f"  .. failed generating fallback grub.cfg: {exc}")"""
+
+if old_block not in src:
+    raise SystemExit("ERROR: Expected fallback block not found in " + path)
+
+src = src.replace(old_block, new_block, 1)
+with open(path, "w", encoding="utf-8") as f:
+    f.write(src)
+print("I: [On Your Own] Patched Calamares bootloader/main.py for removable UEFI fallback.")
+PYEOF
+    python3 -m py_compile "$BOOTLOADER_PY"
+fi
+

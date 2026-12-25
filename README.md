@@ -1,13 +1,22 @@
-# On Your Own Linux 1.2.2
+# On Your Own Linux 1.2.3
 
 A custom, beginner-friendly, all-round **Debian Testing (`forky`, amd64)** live & installable Linux distribution featuring the **COSMIC desktop (`1.12.0`)**, **direct Windows `.exe` → Proton launching (`umu-launcher 1.4.4`)**, and **`live-build`**.
 
-> **Public Download (no login required):** [GitHub Releases — Latest (`v1.2.2`)](https://github.com/bajai7457-ux/on-my-own/releases/latest)
-> *(Because GitHub Releases limits individual files to 2 GiB, download all `on-your-own-1.2.2-amd64.iso.part-*` files + `.sha256` and combine them using the instructions on the Release page.)*
+> **Public Download (no login required):** [GitHub Releases — Latest (`v1.2.3`)](https://github.com/bajai7457-ux/on-my-own/releases/latest)
+> *(Because GitHub Releases limits individual files to 2 GiB, download all `on-your-own-1.2.3-amd64.iso.part-*` files + `.sha256` and combine them using the instructions on the Release page.)*
 
 > **Safety Warning:** Always test newly built `.iso` images inside **QEMU** or **VirtualBox** first. Flashing an ISO to a USB drive or running the Calamares installer on a physical disk will **permanently erase all data** on the selected drive.
 
 ---
+
+## Fixed in 1.2.3
+
+- **Calamares UEFI fallback boot (`grub>` fix):** Patched `bootloader/main.py` in `0040-calamares-fixups.hook.chroot` to run `grub-install --removable --no-nvram --force` and ensure `EFI/BOOT/grub.cfg` exists so ISO-free reboots with fresh UEFI variables boot straight to login.
+- **Conditional VLC fallback:** Added `/usr/local/bin/oyo-vlc-launch` and `/usr/local/share/applications/vlc.desktop` so VLC uses X11/software decoding *only* when DRI3 is absent or `virtio-pci` has no render node.
+- **GRUB 2.14 UEFI cleanup:** Removed missing `insmod efi_uga` and `insmod play` / `play` beep from `iso-builder/config/bootloaders/grub-pc/config.cfg`.
+- **LibreOffice native GTK3:** Added `libreoffice-gtk3` to fix Xwayland/X11 `gen` border artifacts.
+- **Welcome app titlebar contrast:** Added a styled dark `Gtk.HeaderBar` to `on-your-own-welcome`.
+- **COSMIC Greeter branding:** Set `LIVE_USER_FULLNAME="On Your Own Live"` in `/etc/live/config.conf.d/on-your-own.conf` and copied wallpaper + dark theme configs into `/var/lib/cosmic-greeter/.config/cosmic/`.
 
 ## Fixed in 1.2.2
 

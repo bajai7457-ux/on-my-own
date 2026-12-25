@@ -8,6 +8,7 @@ flatpak
 # Stage 4b: Daily apps (browser, office, media, PDF, archive)
 firefox-esr
 libreoffice
+libreoffice-gtk3
 vlc
 papers
 file-roller

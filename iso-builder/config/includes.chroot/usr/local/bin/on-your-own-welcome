@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# On Your Own 1.2.2 — Welcome App (GTK 3)
+# On Your Own 1.2.3 — Welcome App (GTK 3)
 import os
 import shutil
 import subprocess
@@ -61,6 +61,34 @@ CSS = b"""
 window {
     background-color: #0d1321;
     color: #e6f0ff;
+}
+headerbar,
+headerbar.default-decoration,
+.titlebar {
+    background-color: #0b1120;
+    background-image: none;
+    color: #f0f7ff;
+    border-bottom: 1px solid #1f3354;
+    box-shadow: none;
+    min-height: 38px;
+}
+headerbar .title,
+.titlebar .title {
+    color: #f0f7ff;
+    font-weight: 700;
+}
+headerbar button.titlebutton,
+.titlebar button.titlebutton {
+    color: #e6f0ff;
+    background: transparent;
+    border: none;
+    border-radius: 6px;
+    padding: 4px 6px;
+}
+headerbar button.titlebutton:hover,
+.titlebar button.titlebutton:hover {
+    background: #1e3254;
+    color: #ffffff;
 }
 .header-box {
     background-color: #111a2e;
@@ -149,6 +177,12 @@ class WelcomeWindow(Gtk.Window):
         self.set_default_size(760, 620)
         self.set_position(Gtk.WindowPosition.CENTER)
 
+        hb = Gtk.HeaderBar()
+        hb.set_show_close_button(True)
+        hb.set_title("Welcome to On Your Own")
+        hb.get_style_context().add_class("titlebar")
+        self.set_titlebar(hb)
+
         if os.path.exists(LOGO_PATH):
             self.set_icon_from_file(LOGO_PATH)
 
@@ -172,7 +206,7 @@ class WelcomeWindow(Gtk.Window):
             header.pack_start(Gtk.Image.new_from_pixbuf(pixbuf), False, False, 0)
 
         titles = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
-        t_lbl = Gtk.Label(label="Welcome to On Your Own 1.2.2", xalign=0)
+        t_lbl = Gtk.Label(label="Welcome to On Your Own 1.2.3", xalign=0)
         t_lbl.get_style_context().add_class("title-label")
         s_lbl = Gtk.Label(
             label="Debian Testing (forky)  •  COSMIC Desktop  •  Choose extra apps & tools below",

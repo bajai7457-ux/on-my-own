@@ -26,3 +26,20 @@ systemctl set-default graphical.target || true
 # Apply wallpaper default to existing /etc/skel user profiles and make it readable
 chmod -R a+rX /usr/share/backgrounds/on-your-own || true
 chmod -R a+rX /etc/skel/.config/cosmic || true
+chmod +x /usr/local/bin/oyo-vlc-launch || true
+
+# Apply On Your Own wallpaper and dark theme to COSMIC Greeter login screen
+if id cosmic-greeter >/dev/null 2>&1; then
+    GREETER_COSMIC="/var/lib/cosmic-greeter/.config/cosmic"
+    mkdir -p "$GREETER_COSMIC/com.system76.CosmicBackground/v1" \
+             "$GREETER_COSMIC/com.system76.CosmicTheme.Mode/v1" \
+             "$GREETER_COSMIC/com.system76.CosmicTheme.Dark.Builder/v1"
+    cp /etc/skel/.config/cosmic/com.system76.CosmicBackground/v1/all \
+       "$GREETER_COSMIC/com.system76.CosmicBackground/v1/all"
+    cp /etc/skel/.config/cosmic/com.system76.CosmicTheme.Mode/v1/is_dark \
+       "$GREETER_COSMIC/com.system76.CosmicTheme.Mode/v1/is_dark"
+    cp /etc/skel/.config/cosmic/com.system76.CosmicTheme.Dark.Builder/v1/accent \
+       "$GREETER_COSMIC/com.system76.CosmicTheme.Dark.Builder/v1/accent"
+    chown -R cosmic-greeter:cosmic-greeter /var/lib/cosmic-greeter/.config
+    chmod -R a+rX /var/lib/cosmic-greeter/.config
+fi
