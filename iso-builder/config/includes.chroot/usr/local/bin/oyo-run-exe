@@ -107,7 +107,7 @@ fi
 
 # Export isolated per-exe prefix and umu defaults (no Steam client required).
 export WINEPREFIX="$PREFIX_DIR"
-export GAMEID="${OYO_GAMEID:-0}"
+export GAMEID="${OYO_GAMEID:-umu-default}"
 if [ -n "${OYO_PROTONPATH:-}" ]; then
     export PROTONPATH="$OYO_PROTONPATH"
 fi

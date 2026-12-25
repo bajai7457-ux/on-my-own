@@ -1,13 +1,17 @@
-# On Your Own Linux 1.2.1
+# On Your Own Linux 1.2.2
 
 A custom, beginner-friendly, all-round **Debian Testing (`forky`, amd64)** live & installable Linux distribution featuring the **COSMIC desktop (`1.12.0`)**, **direct Windows `.exe` → Proton launching (`umu-launcher 1.4.4`)**, and **`live-build`**.
 
-> **Public Download (no login required):** [GitHub Releases — Latest (`v1.2.1`)](https://github.com/bajai7457-ux/on-my-own/releases/latest)
-> *(Because GitHub Releases limits individual files to 2 GiB, download all `on-your-own-1.2.1-amd64.iso.part-*` files + `.sha256` and combine them using the instructions on the Release page.)*
+> **Public Download (no login required):** [GitHub Releases — Latest (`v1.2.2`)](https://github.com/bajai7457-ux/on-my-own/releases/latest)
+> *(Because GitHub Releases limits individual files to 2 GiB, download all `on-your-own-1.2.2-amd64.iso.part-*` files + `.sha256` and combine them using the instructions on the Release page.)*
 
 > **Safety Warning:** Always test newly built `.iso` images inside **QEMU** or **VirtualBox** first. Flashing an ISO to a USB drive or running the Calamares installer on a physical disk will **permanently erase all data** on the selected drive.
 
 ---
+
+## Fixed in 1.2.2
+
+- **Fixed `UMU-Proton-11.0-2e` `protonfixes` crash in `oyo-run-exe`:** Changed default `GAMEID` from `0` to `umu-default` to prevent `IndexError: list index out of range` in `protonfixes/fix.py:193`.
 
 ## Fixed in 1.2.1
 
@@ -68,11 +72,11 @@ xdg-mime query default application/x-ms-dos-executable
 ## Automated Cloud Build, Video Simulation & Public Release
 
 [`.github/workflows/build-and-simulate.yml`](.github/workflows/build-and-simulate.yml) automatically:
-1. Builds `on-your-own-1.2.1-amd64.iso` inside `Dockerfile.builder` (`Debian Testing / forky`)
-2. Checks build errors, `< 4 GiB` SquashFS limit, `nox11autologin` / `0140-xinit` fix, 5-second GRUB & ISOLINUX timeouts, `umu-run --version`, MIME defaults, and COSMIC Files `single_click`
+1. Builds `on-your-own-1.2.2-amd64.iso` inside `Dockerfile.builder` (`Debian Testing / forky`)
+2. Checks build errors, `< 4 GiB` SquashFS limit, `nox11autologin` / `0140-xinit` fix, 5-second GRUB & ISOLINUX timeouts, `GAMEID=umu-default`, `umu-run --version`, MIME defaults, and COSMIC Files `single_click`
 3. Records a **KVM-accelerated QEMU UEFI simulation MP4 video**
 4. Uploads the video, checksum, and build log as workflow artifacts
-5. Splits the ISO into `< 2 GiB` parts, verifies recombined SHA-256, and publishes a **public GitHub Release `v1.2.1`** accessible to everyone with no login required
+5. Splits the ISO into `< 2 GiB` parts, verifies recombined SHA-256, and publishes a **public GitHub Release `v1.2.2`** accessible to everyone with no login required
 
 ---
 
@@ -81,7 +85,7 @@ xdg-mime query default application/x-ms-dos-executable
 ```bash
 docker build -t oyo-builder:forky -f Dockerfile.builder .
 docker run --rm --privileged -v "$(pwd)/iso-builder:/work" oyo-builder:forky \
-  sh -c 'lb clean && lb config && lb build 2>&1 | tee build-1.2.1.log'
+  sh -c 'lb clean && lb config && lb build 2>&1 | tee build-1.2.2.log'
 ```
 
 ## Updates & Security Fixes
