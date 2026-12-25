@@ -1,0 +1,471 @@
+name: Verify v1.3 Item 2 (Add Desktop), Brave Screenshot & cosmic-bg State
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        required: false
+        default: "v1.3"
+
+permissions:
+  contents: read
+
+jobs:
+  verify-v13-final:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    steps:
+      - name: Free disk space & verify KVM
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          if [ -e /dev/kvm ]; then
+            echo "KVM=available" >> "$GITHUB_ENV"
+            sudo chmod 666 /dev/kvm
+          else
+            echo "KVM=unavailable" >> "$GITHUB_ENV"
+          fi
+
+      - name: Install QEMU, OVMF & ImageMagick
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq qemu-system-x86 ovmf imagemagick
+
+      - name: Download & recombine v1.3 ISO
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ inputs.release_tag || 'v1.3' }}
+        run: |
+          mkdir -p /tmp/v13f/dl /tmp/v13f/out /tmp/v13f/assets
+          gh release download "$TAG" -R "${{ github.repository }}" -D /tmp/v13f/dl --pattern "*.iso.*"
+          SHA_FILE=$(ls /tmp/v13f/dl/*.iso.sha256 | head -n1)
+          ISO_NAME=$(awk '{print $2}' "$SHA_FILE")
+          echo "ISO_NAME=$ISO_NAME" >> "$GITHUB_ENV"
+          cat /tmp/v13f/dl/${ISO_NAME}.part-* > "/tmp/v13f/${ISO_NAME}"
+          (cd /tmp/v13f && cp "$SHA_FILE" . && sha256sum -c "$(basename "$SHA_FILE")")
+          rm -rf /tmp/v13f/dl
+
+      - name: Prepare guest scripts & empty 30 GiB disk
+        run: |
+          cat <<'EOF' > /tmp/v13f/assets/run_live.sh
+          #!/usr/bin/env bash
+          set -uo pipefail
+          log() { sudo sh -c "printf '\n%s\n' '$1' > /dev/ttyS0"; }
+
+          # Capture exact cosmic-bg state file schema + cosmic-greeter wallpaper path!
+          sudo sh -c "{
+            echo '===COSMIC_BG_STATE==='
+            ls -la /home/user/.local/state/cosmic/ /home/user/.local/state/cosmic/com.system76.CosmicBackground/ 2>&1 || true
+            cat /home/user/.local/state/cosmic/com.system76.CosmicBackground/* 2>&1 || true
+            echo '===GREETER_RES_SEARCH==='
+            find /usr -name 'background.jpg' 2>/dev/null || true
+          } > /dev/ttyS0"
+
+          # Capture Live Welcome scrolled to bottom (shows Live-mode Add Desktop message)
+          on-your-own-welcome >/tmp/wel_live.log 2>&1 &
+          sleep 5
+          log "ACT|scroll_live_wel"
+          sleep 4
+          pkill -9 -f on-your-own-welcome 2>/dev/null || true
+          sleep 1
+
+          # Capture Brave Browser running cleanly (Item 4 visual proof)
+          brave-browser --no-first-run https://example.com >/tmp/brave.log 2>&1 &
+          sleep 15
+          log "SNAP|v13f_brave"
+          sleep 5
+          sudo sh -c "{ echo '===BRAVE_CHECK==='; pgrep -af '/opt/brave.com/brave/brave' | head -n 4 || echo BRAVE_MISSING; } > /dev/ttyS0"
+          pkill -9 brave 2>/dev/null || true
+          sleep 1
+
+          # Full Calamares Install to empty 30 GiB /dev/vdb
+          export QT_AUTO_SCREEN_SCALE_FACTOR=1
+          xhost +si:localuser:root >/dev/null 2>&1 || true
+          sudo mv /etc/fstab /etc/fstab.orig.calamares 2>/dev/null || true
+          sudo -E env DISPLAY="${DISPLAY:-:0}" WAYLAND_DISPLAY="${WAYLAND_DISPLAY:-wayland-1}" XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/1000}" \
+            calamares >/tmp/cal_full.log 2>&1 &
+          sleep 7
+          log "ACT|cal_drive"
+          sleep 50
+          for i in $(seq 1 90); do
+            if ! pgrep -x calamares >/dev/null 2>&1; then
+              log "CAL_EXITED_AT_$i"
+              break
+            fi
+            sleep 10
+          done
+          pkill -9 calamares 2>/dev/null || true
+          sleep 2
+          log "READY_REBOOT"
+          sleep 2
+          sudo poweroff
+          EOF
+
+          cat <<'EOF' > /tmp/v13f/assets/run_installed.sh
+          #!/usr/bin/env bash
+          set -uo pipefail
+          PASS="installpass"
+          SUDO() { echo "$PASS" | sudo -S -p '' "$@"; }
+          log() { SUDO sh -c "printf '\n%s\n' '$1' > /dev/ttyS0"; }
+
+          SUDO sh -c "{
+            echo '===INSTALLED_BOOT_CHECK==='
+            findmnt /
+            echo '===INSTALLED_STATUS_BEFORE==='
+            /usr/local/bin/oyo-manage-desktop status 2>&1 || true
+            echo '===SESSIONS_BEFORE==='
+            ls -1 /usr/share/wayland-sessions/*.desktop /usr/share/xsessions/*.desktop 2>&1 || true
+            echo '===DM_BEFORE==='
+            readlink -f /etc/systemd/system/display-manager.service 2>&1 || true
+          } > /dev/ttyS0"
+
+          # Capture Welcome app scrolled to Add Desktop BEFORE install
+          on-your-own-welcome >/tmp/wel_b.log 2>&1 &
+          sleep 6
+          log "ACT|scroll_inst_wel_before"
+          sleep 4
+          pkill -9 -f on-your-own-welcome 2>/dev/null || true
+          sleep 1
+
+          # Install GNOME via oyo-manage-desktop (with free-space check & cosmic-greeter kept default)
+          SUDO /usr/local/bin/oyo-manage-desktop install gnome >/tmp/de_inst.log 2>&1
+          RC_INST=$?
+          SUDO sh -c "{
+            echo '===DE_INSTALL_GNOME_RESULT==='
+            echo \"RC_INST=$RC_INST\"
+            tail -n 35 /tmp/de_inst.log
+            echo '===STATUS_AFTER_INSTALL==='
+            /usr/local/bin/oyo-manage-desktop status 2>&1 || true
+            echo '===SESSIONS_AFTER_INSTALL==='
+            ls -1 /usr/share/wayland-sessions/*.desktop /usr/share/xsessions/*.desktop 2>&1 || true
+            echo '===DM_AFTER_INSTALL==='
+            readlink -f /etc/systemd/system/display-manager.service 2>&1 || true
+            echo '===GDM3_ENABLED==='
+            systemctl is-enabled gdm3.service 2>&1 || true
+            echo '===COSMIC_GREETER_ENABLED==='
+            systemctl is-enabled cosmic-greeter.service 2>&1 || true
+            echo '===FREE_AFTER_INSTALL==='
+            df -h /
+            echo '===OYO_BG_STATE==='
+            ls -la /home/oyo/.local/state/cosmic/com.system76.CosmicBackground/ 2>&1 || true
+            cat /home/oyo/.local/state/cosmic/com.system76.CosmicBackground/* 2>&1 || true
+          } > /dev/ttyS0"
+
+          # Capture Welcome app scrolled to Add Desktop AFTER install (shows "Remove GNOME"!)
+          on-your-own-welcome >/tmp/wel_a.log 2>&1 &
+          sleep 6
+          log "ACT|scroll_inst_wel_after"
+          sleep 4
+          pkill -9 -f on-your-own-welcome 2>/dev/null || true
+          sleep 1
+
+          log "READY_SESSION_C"
+          sleep 2
+          SUDO poweroff
+          EOF
+
+          cat <<'EOF' > /tmp/v13f/assets/run_remove.sh
+          #!/usr/bin/env bash
+          set -uo pipefail
+          PASS="installpass"
+          SUDO() { echo "$PASS" | sudo -S -p '' "$@"; }
+          log() { SUDO sh -c "printf '\n%s\n' '$1' > /dev/ttyS0"; }
+
+          SUDO /usr/local/bin/oyo-manage-desktop remove gnome >/tmp/de_rm.log 2>&1
+          RC_RM=$?
+          SUDO sh -c "{
+            echo '===DE_REMOVE_GNOME_RESULT==='
+            echo \"RC_RM=$RC_RM\"
+            tail -n 30 /tmp/de_rm.log
+            echo '===STATUS_AFTER_REMOVE==='
+            /usr/local/bin/oyo-manage-desktop status 2>&1 || true
+            echo '===SESSIONS_AFTER_REMOVE==='
+            ls -1 /usr/share/wayland-sessions/*.desktop /usr/share/xsessions/*.desktop 2>&1 || true
+            echo '===COSMIC_INTACT==='
+            dpkg-query -W -f='\${Package} \${Status}\n' cosmic-session cosmic-greeter cosmic-comp 2>&1 || true
+            readlink -f /etc/systemd/system/display-manager.service 2>&1 || true
+            echo '===FREE_AFTER_REMOVE==='
+            df -h /
+            echo '===REMOVE_DONE==='
+          } > /dev/ttyS0"
+          sleep 2
+          SUDO poweroff
+          EOF
+
+          chmod 0755 /tmp/v13f/assets/*.sh
+          truncate -s 16M /tmp/v13f/assets.img
+          mkfs.ext4 -q -F -L oyov13f /tmp/v13f/assets.img
+          mkdir -p /tmp/v13f/mnt
+          sudo mount -o loop /tmp/v13f/assets.img /tmp/v13f/mnt
+          sudo cp /tmp/v13f/assets/*.sh /tmp/v13f/mnt/
+          sudo chmod 0755 /tmp/v13f/mnt/*.sh
+          sudo umount /tmp/v13f/mnt
+          qemu-img create -f qcow2 /tmp/v13f/install-target.qcow2 30G
+
+      - name: Write QMP/monitor helper
+        run: |
+          cat <<'PYEOF' > /tmp/v13f/qctl.py
+          import json, socket, sys, time
+          MON, QMP = "/tmp/v13f/mon.sock", "/tmp/v13f/qmp.sock"
+          KEYMAP = {
+              " ": "spc", "\n": "ret", "-": "minus", "_": "shift-minus",
+              ".": "dot", "/": "slash", ":": "shift-semicolon", ";": "semicolon",
+              "=": "equal", ">": "shift-dot", "<": "shift-comma", "'": "apostrophe",
+              '"': "shift-apostrophe", ",": "comma", "\\": "backslash",
+              "|": "shift-backslash", "&": "shift-7", "$": "shift-4",
+              "~": "shift-grave_accent", "+": "shift-equal", "(": "shift-9",
+              ")": "shift-0", "[": "bracket_left", "]": "bracket_right",
+              "{": "shift-bracket_left", "}": "shift-bracket_right",
+              "!": "shift-1", "@": "shift-2", "#": "shift-3", "%": "shift-5",
+              "^": "shift-6", "*": "shift-8", "?": "shift-slash", "`": "grave_accent",
+          }
+          def mon_cmd(line, wait=0.12):
+              for _ in range(8):
+                  try:
+                      s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                      s.settimeout(10); s.connect(MON)
+                      try: s.recv(4096)
+                      except Exception: pass
+                      s.sendall((line + "\n").encode()); time.sleep(wait)
+                      try: s.recv(4096)
+                      except Exception: pass
+                      s.close(); return
+                  except Exception as e:
+                      last = e; time.sleep(0.4)
+              raise last
+          def qmp_send(ev):
+              s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+              s.settimeout(10); s.connect(QMP); f = s.makefile("rwb")
+              f.readline(); f.write(b'{"execute":"qmp_capabilities"}\n'); f.flush(); f.readline()
+              f.write((json.dumps({"execute":"input-send-event","arguments":{"events":ev}})+"\n").encode())
+              f.flush(); f.readline(); f.close(); s.close()
+          def qmp_click(x, y, button="left", w=1920, h=1080):
+              ax = int(round(x * 32767 / (w - 1))); ay = int(round(y * 32767 / (h - 1)))
+              qmp_send([{"type":"abs","data":{"axis":"x","value":ax}},{"type":"abs","data":{"axis":"y","value":ay}}])
+              time.sleep(0.15)
+              qmp_send([{"type":"btn","data":{"down":True,"button":button}}])
+              time.sleep(0.08)
+              qmp_send([{"type":"btn","data":{"down":False,"button":button}}])
+              time.sleep(0.15)
+          def qmp_scroll_down(x, y, steps=15, w=1920, h=1080):
+              ax = int(round(x * 32767 / (w - 1))); ay = int(round(y * 32767 / (h - 1)))
+              qmp_send([{"type":"abs","data":{"axis":"x","value":ax}},{"type":"abs","data":{"axis":"y","value":ay}}])
+              for _ in range(steps):
+                  qmp_send([{"type":"btn","data":{"down":True,"button":"wheel-down"}}])
+                  qmp_send([{"type":"btn","data":{"down":False,"button":"wheel-down"}}])
+                  time.sleep(0.05)
+          def type_str(text, delay=0.03):
+              for ch in text:
+                  if ch in KEYMAP: k = KEYMAP[ch]
+                  elif ch.isupper(): k = "shift-" + ch.lower()
+                  else: k = ch
+                  mon_cmd(f"sendkey {k}", wait=delay)
+          def ppm_info(path):
+              with open(path, "rb") as f: raw = f.read()
+              pos = 0; header = []
+              while len(header) < 3:
+                  nl = raw.index(b"\n", pos); tok = raw[pos:nl].strip(); pos = nl + 1
+                  if not tok.startswith(b"#"): header.append(tok)
+              w, h = map(int, header[1].split()); data = raw[pos:]
+              def px(x, y):
+                  i = (y * w + x) * 3; return (data[i], data[i+1], data[i+2])
+              uniq = set(); non_bg = 0; total = 0
+              for yy in range(40, h - 40, 80):
+                  for xx in range(40, w - 40, 120):
+                      p = px(xx, yy); uniq.add((p[0]//12, p[1]//12, p[2]//12)); total += 1
+                      if abs(p[0]-36)+abs(p[1]-36)+abs(p[2]-36) > 25: non_bg += 1
+              return w, h, px(120, 120), px(1800, 120), len(uniq), (non_bg / max(1, total))
+          mode = sys.argv[1]
+          if mode == "dump": mon_cmd(f"screendump {sys.argv[2]}", wait=0.7)
+          elif mode == "key": mon_cmd(f"sendkey {sys.argv[2]}", wait=0.25)
+          elif mode == "click": qmp_click(int(sys.argv[2]), int(sys.argv[3]))
+          elif mode == "scroll": qmp_scroll_down(int(sys.argv[2]), int(sys.argv[3]), int(sys.argv[4]))
+          elif mode == "type":
+              delay = float(sys.argv[4]) if len(sys.argv) > 4 else 0.03
+              type_str(sys.argv[2], delay=delay)
+              if len(sys.argv) > 3 and sys.argv[3] == "ret": mon_cmd("sendkey ret", wait=0.25)
+          elif mode == "wait_greeter":
+              tmp = "/tmp/v13f/probe.ppm"
+              for s in range(int(sys.argv[2])):
+                  mon_cmd(f"screendump {tmp}", wait=0.4)
+                  try:
+                      w, h, p1, p2, uniq, non_bg = ppm_info(tmp)
+                      if w >= 1280 and uniq >= 10 and non_bg > 0.35 and (sum(p1) > 65 or sum(p2) > 65):
+                          print(f"GREETER_OK s={s} p1={p1} uniq={uniq}", flush=True); sys.exit(0)
+                  except Exception: pass
+                  time.sleep(2.0)
+              sys.exit(1)
+          elif mode == "quit": mon_cmd("quit", wait=0.4)
+          PYEOF
+
+      - name: Run focused Brave + Item 2 (Install -> Add GNOME -> Session Check -> Remove GNOME)
+        run: |
+          ISO="/tmp/v13f/${ISO_NAME}"
+          OUT="/tmp/v13f/out"
+          CTL="python3 /tmp/v13f/qctl.py"
+          KVM_FLAG=""
+          [ "${KVM}" = "available" ] && KVM_FLAG="-enable-kvm -cpu host"
+
+          # === SESSION A: Live (Brave screenshot, cosmic-bg state dump, Live Welcome, Calamares install) ===
+          SERIAL="$OUT/serial_live.log"; : > "$SERIAL"
+          rm -f /tmp/v13f/mon.sock /tmp/v13f/qmp.sock
+          qemu-system-x86_64 $KVM_FLAG -m 8192 -smp 4 \
+            -device virtio-vga,xres=1920,yres=1080 \
+            -netdev user,id=net0 -device virtio-net-pci,netdev=net0 \
+            -bios /usr/share/ovmf/OVMF.fd \
+            -cdrom "$ISO" -boot d \
+            -drive file=/tmp/v13f/assets.img,format=raw,if=virtio,readonly=on \
+            -drive file=/tmp/v13f/install-target.qcow2,format=qcow2,if=virtio \
+            -audiodev none,id=snd0 -device ich9-intel-hda -device hda-duplex,audiodev=snd0 \
+            -usb -device usb-tablet -display none \
+            -serial file:"$SERIAL" \
+            -monitor unix:/tmp/v13f/mon.sock,server,nowait \
+            -qmp unix:/tmp/v13f/qmp.sock,server,nowait -no-reboot &
+          QPID=$!
+          for i in $(seq 1 25); do [ -S /tmp/v13f/mon.sock ] && [ -S /tmp/v13f/qmp.sock ] && break; sleep 1; done
+          sleep 45; $CTL wait_greeter 90 || true; sleep 5
+          $CTL type "live" ret 0.12; sleep 18
+          $CTL key alt-f4; sleep 2
+          $CTL key meta_l-t; sleep 3
+          $CTL type 'sudo mount -o ro /dev/vda /mnt && /mnt/run_live.sh' ret 0.025
+
+          SEEN=""
+          for tick in $(seq 1 950); do
+            if [ -f "$SERIAL" ]; then
+              while IFS= read -r line; do
+                line="${line%$'\r'}"
+                case "$line" in
+                  ACT\|scroll_live_wel)
+                    if ! echo "$SEEN" | grep -q ":slw:"; then
+                      SEEN="${SEEN}:slw:"
+                      $CTL click 960 540; sleep 0.4
+                      $CTL scroll 960 540 25; sleep 1.0
+                      $CTL dump "$OUT/v13f_live_welcome_add_desktop.ppm"
+                    fi ;;
+                  ACT\|cal_drive)
+                    if ! echo "$SEEN" | grep -q ":cal:"; then
+                      SEEN="${SEEN}:cal:"
+                      $CTL key alt-n; sleep 3; $CTL key alt-n; sleep 3; $CTL key alt-n; sleep 4
+                      $CTL click 655 268; sleep 0.6; $CTL click 703 300; sleep 0.6; $CTL click 900 300; sleep 1.0
+                      $CTL key alt-n; sleep 3
+                      $CTL type 'oyo'; $CTL key tab; $CTL type 'oyo'; $CTL key tab
+                      $CTL type 'oyo-installed'; $CTL key tab; $CTL type 'installpass'; $CTL key tab
+                      $CTL type 'installpass'; sleep 1; $CTL key alt-n; sleep 3
+                      $CTL click 1375 900; sleep 2.0; $CTL key alt-i; sleep 1.5
+                      $CTL click 1090 560; sleep 2.0; $CTL click 1020 560; sleep 2.0
+                    fi ;;
+                  SNAP\|*)
+                    sn=$(echo "$line" | cut -d'|' -f2)
+                    if ! echo "$SEEN" | grep -q ":$sn:"; then
+                      SEEN="${SEEN}:$sn:"
+                      $CTL dump "$OUT/${sn}.ppm" 2>/dev/null || true
+                    fi ;;
+                esac
+              done < "$SERIAL"
+            fi
+            kill -0 "$QPID" 2>/dev/null || break
+            sleep 1
+          done
+          if kill -0 "$QPID" 2>/dev/null; then $CTL quit 2>/dev/null || true; sleep 2; kill -9 "$QPID" 2>/dev/null || true; fi
+          wait "$QPID" 2>/dev/null || true
+
+          # === SESSION B: Installed boot -> install GNOME (passing sudo password!) ===
+          SERIAL2="$OUT/serial_installed.log"; : > "$SERIAL2"
+          OVMF_ARGS="-bios /usr/share/ovmf/OVMF.fd"
+          if [ -f /usr/share/OVMF/OVMF_CODE_4M.fd ] && [ -f /usr/share/OVMF/OVMF_VARS_4M.fd ]; then
+            cp /usr/share/OVMF/OVMF_VARS_4M.fd /tmp/v13f/vars_fresh.fd
+            OVMF_ARGS="-drive if=pflash,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.fd -drive if=pflash,format=raw,file=/tmp/v13f/vars_fresh.fd"
+          fi
+          if grep -q "READY_REBOOT" "$SERIAL" 2>/dev/null; then
+            rm -f /tmp/v13f/mon.sock /tmp/v13f/qmp.sock
+            qemu-system-x86_64 $KVM_FLAG -m 6144 -smp 4 \
+              -device virtio-vga,xres=1920,yres=1080 \
+              -netdev user,id=net0 -device virtio-net-pci,netdev=net0 \
+              $OVMF_ARGS \
+              -drive file=/tmp/v13f/install-target.qcow2,format=qcow2,if=virtio \
+              -drive file=/tmp/v13f/assets.img,format=raw,if=virtio,readonly=on \
+              -audiodev none,id=snd0 -device ich9-intel-hda -device hda-duplex,audiodev=snd0 \
+              -usb -device usb-tablet -display none \
+              -serial file:"$SERIAL2" \
+              -monitor unix:/tmp/v13f/mon.sock,server,nowait \
+              -qmp unix:/tmp/v13f/qmp.sock,server,nowait -no-reboot &
+            QPID2=$!
+            for i in $(seq 1 25); do [ -S /tmp/v13f/mon.sock ] && break; sleep 1; done
+            sleep 35; $CTL wait_greeter 90 || true; sleep 5
+            $CTL type 'installpass' ret 0.12; sleep 16
+            $CTL key alt-f4; sleep 2
+            $CTL key meta_l-t; sleep 3
+            $CTL type 'echo installpass | sudo -S mount -o ro /dev/vdb /mnt && /mnt/run_installed.sh' ret 0.025
+
+            SEEN2=""
+            for tick in $(seq 1 650); do
+              if [ -f "$SERIAL2" ]; then
+                while IFS= read -r line; do
+                  line="${line%$'\r'}"
+                  case "$line" in
+                    ACT\|scroll_inst_wel_before)
+                      if ! echo "$SEEN2" | grep -q ":siwb:"; then
+                        SEEN2="${SEEN2}:siwb:"
+                        $CTL click 960 540; sleep 0.4; $CTL scroll 960 540 25; sleep 1.0
+                        $CTL dump "$OUT/v13f_inst_welcome_add_desktop_before.ppm"
+                      fi ;;
+                    ACT\|scroll_inst_wel_after)
+                      if ! echo "$SEEN2" | grep -q ":siwa:"; then
+                        SEEN2="${SEEN2}:siwa:"
+                        $CTL click 960 540; sleep 0.4; $CTL scroll 960 540 25; sleep 1.0
+                        $CTL dump "$OUT/v13f_inst_welcome_add_desktop_after_gnome.ppm"
+                      fi ;;
+                  esac
+                done < "$SERIAL2"
+              fi
+              kill -0 "$QPID2" 2>/dev/null || break
+              sleep 1
+            done
+            if kill -0 "$QPID2" 2>/dev/null; then $CTL dump "$OUT/v13f_sessionB_timeout.ppm"; $CTL quit 2>/dev/null || true; sleep 2; kill -9 "$QPID2" 2>/dev/null || true; fi
+            wait "$QPID2" 2>/dev/null || true
+          fi
+
+          # === SESSION C: Fresh boot post-GNOME (verify cosmic-greeter default + Aqua bg after 1st login + remove GNOME) ===
+          SERIAL3="$OUT/serial_installed_c.log"; : > "$SERIAL3"
+          if grep -q "READY_SESSION_C" "$SERIAL2" 2>/dev/null; then
+            rm -f /tmp/v13f/mon.sock /tmp/v13f/qmp.sock
+            qemu-system-x86_64 $KVM_FLAG -m 6144 -smp 4 \
+              -device virtio-vga,xres=1920,yres=1080 \
+              -netdev user,id=net0 -device virtio-net-pci,netdev=net0 \
+              $OVMF_ARGS \
+              -drive file=/tmp/v13f/install-target.qcow2,format=qcow2,if=virtio \
+              -drive file=/tmp/v13f/assets.img,format=raw,if=virtio,readonly=on \
+              -audiodev none,id=snd0 -device ich9-intel-hda -device hda-duplex,audiodev=snd0 \
+              -usb -device usb-tablet -display none \
+              -serial file:"$SERIAL3" \
+              -monitor unix:/tmp/v13f/mon.sock,server,nowait \
+              -qmp unix:/tmp/v13f/qmp.sock,server,nowait -no-reboot &
+            QPID3=$!
+            for i in $(seq 1 25); do [ -S /tmp/v13f/mon.sock ] && break; sleep 1; done
+            sleep 35; $CTL wait_greeter 90 || true; sleep 5
+            $CTL dump "$OUT/v13f_inst_greeter_after_gnome.ppm"
+            $CTL click 420 510; sleep 1.0
+            $CTL dump "$OUT/v13f_inst_greeter_sessions_menu.ppm"
+            $CTL key esc; sleep 0.5
+            $CTL click 1160 365; sleep 0.5
+            $CTL type 'installpass' ret 0.12; sleep 16
+            $CTL key alt-f4; sleep 2
+            $CTL key meta_l-t; sleep 3
+            $CTL type 'echo installpass | sudo -S mount -o ro /dev/vdb /mnt && /mnt/run_remove.sh' ret 0.025
+            for tick in $(seq 1 360); do kill -0 "$QPID3" 2>/dev/null || break; sleep 1; done
+            if kill -0 "$QPID3" 2>/dev/null; then $CTL dump "$OUT/v13f_sessionC_timeout.ppm"; $CTL quit 2>/dev/null || true; sleep 2; kill -9 "$QPID3" 2>/dev/null || true; fi
+            wait "$QPID3" 2>/dev/null || true
+          fi
+
+          for f in "$OUT"/*.ppm; do [ -f "$f" ] && convert "$f" "${f%.ppm}.png" && rm -f "$f"; done
+          echo "=== SERIAL LIVE ==="; cat "$SERIAL" || true
+          echo "=== SERIAL INSTALLED ==="; cat "$SERIAL2" || true
+          echo "=== SERIAL INSTALLED C ==="; cat "$SERIAL3" || true
+
+      - name: Upload screenshots & logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: on-your-own-1.3-final-checks
+          path: /tmp/v13f/out/
+          retention-days: 30
