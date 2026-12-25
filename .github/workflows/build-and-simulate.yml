@@ -53,7 +53,7 @@ jobs:
           docker run --rm --privileged \
             -v "${{ github.workspace }}/iso-builder:/work" \
             oyo-builder:forky \
-            sh -c 'lb clean && lb config && lb build 2>&1 | tee build-1.4.log'
+            bash -eo pipefail -c 'lb clean && lb config && lb build 2>&1 | tee build-1.4.log'
 
       - name: Verify ISO integrity, SquashFS < 4 GiB, look/power stack & all v1.4 fixes
         run: |

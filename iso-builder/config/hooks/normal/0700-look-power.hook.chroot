@@ -1,9 +1,14 @@
 #!/bin/sh
 set -e
+echo "I: [On Your Own] Enabling power-profiles-daemon and installing WhiteSur GTK themes..."
 systemctl enable power-profiles-daemon
+command -v sudo sassc glib-compile-resources xmllint || true
 git clone --depth=1 https://github.com/vinceliuice/WhiteSur-gtk-theme.git /tmp/whitesur
-/tmp/whitesur/install.sh -d /usr/share/themes -c Dark -c Light
-rm -rf /tmp/whitesur
+# WhiteSur libs/lib-core.sh runs `set -Eeo pipefail` and calls `getent passwd "$MY_USERNAME"`,
+# which exits silently inside a chroot where logname/USER/SUDO_USER are unset.
+env USER=root SUDO_USER=root HOME=/root /tmp/whitesur/install.sh -d /usr/share/themes -c Dark -c Light
+rm -rf /tmp/whitesur /tmp/WhiteSur.lock
+ls -ld /usr/share/themes/WhiteSur-*
 mkdir -p /etc/skel/.config/gtk-3.0 /etc/skel/.config/gtk-4.0
 cat <<'EOF' > /etc/skel/.config/gtk-3.0/settings.ini
 [Settings]
@@ -17,3 +22,4 @@ gtk-font-name=Inter 10
 gtk-icon-theme-name=Papirus-Dark
 EOF
 chmod -R a+rX /etc/skel/.config/gtk-3.0 /etc/skel/.config/gtk-4.0 /usr/share/themes/WhiteSur-Dark /usr/share/themes/WhiteSur-Light
+echo "I: [On Your Own] WhiteSur themes & GTK defaults installed cleanly."
