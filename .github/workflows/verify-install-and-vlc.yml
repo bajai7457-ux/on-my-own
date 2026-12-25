@@ -1,0 +1,357 @@
+name: Verify Full Calamares Install + ISO-Free Reboot & VLC GUI (v1.2.2)
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        required: false
+        default: "v1.2.2"
+
+permissions:
+  contents: read
+
+jobs:
+  verify-install-vlc:
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+
+    steps:
+      - name: Free disk space & verify KVM
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          if [ -e /dev/kvm ]; then
+            echo "KVM=available" >> "$GITHUB_ENV"
+            sudo chmod 666 /dev/kvm
+          else
+            echo "KVM=unavailable" >> "$GITHUB_ENV"
+          fi
+
+      - name: Install QEMU, OVMF, ImageMagick & ffmpeg
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq qemu-system-x86 ovmf imagemagick ffmpeg
+
+      - name: Download & recombine v1.2.2 ISO
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ inputs.release_tag || 'v1.2.2' }}
+        run: |
+          mkdir -p /tmp/iv/dl /tmp/iv/out /tmp/iv/assets
+          gh release download "$TAG" -R "${{ github.repository }}" -D /tmp/iv/dl --pattern "*.iso.*"
+          SHA_FILE=$(ls /tmp/iv/dl/*.iso.sha256 | head -n1)
+          ISO_NAME=$(awk '{print $2}' "$SHA_FILE")
+          echo "ISO_NAME=$ISO_NAME" >> "$GITHUB_ENV"
+          cat /tmp/iv/dl/${ISO_NAME}.part-* > "/tmp/iv/${ISO_NAME}"
+          (cd /tmp/iv && cp "$SHA_FILE" . && sha256sum -c "$(basename "$SHA_FILE")")
+          rm -rf /tmp/iv/dl
+
+      - name: Create sample video, guest runner & empty 25 GiB virtual disk
+        run: |
+          ffmpeg -y -loglevel error \
+            -f lavfi -i "testsrc2=duration=20:size=1280x720:rate=30" \
+            -f lavfi -i "sine=frequency=440:duration=20" \
+            -c:v libx264 -pix_fmt yuv420p -c:a aac -shortest \
+            /tmp/iv/assets/sample.mp4
+
+          cat <<'EOF' > /tmp/iv/assets/run_iv.sh
+          #!/usr/bin/env bash
+          set -uo pipefail
+          log() { sudo sh -c "printf '%s\n' '$1' > /dev/ttyS0"; }
+          mkdir -p "$HOME/Videos"
+          cp /mnt/sample.mp4 "$HOME/Videos/sample.mp4"
+
+          # --- VLC / Media Player GUI diagnostics ---
+          sudo sh -c "{ echo '===ENV==='; env | grep -E 'QT|WAYLAND|DISPLAY|XDG_SESSION'; } > /dev/ttyS0"
+          QT_QPA_PLATFORM=xcb vlc --no-video-title-show --avcodec-hw=none --vout=x11 --loop "$HOME/Videos/sample.mp4" >/tmp/vlc_xcb.log 2>&1 &
+          sleep 14
+          log "SNAP|v_vlc_xcb"
+          sudo sh -c "{ echo '===VLC_XCB==='; pgrep -a vlc || echo VLC_NOT_RUNNING; tail -n 15 /tmp/vlc_xcb.log; } > /dev/ttyS0"
+          pkill -9 vlc 2>/dev/null || true
+          sleep 1
+
+          cosmic-player "$HOME/Videos/sample.mp4" >/tmp/cplayer.log 2>&1 &
+          sleep 10
+          log "SNAP|v_cosmic_player"
+          sudo sh -c "{ echo '===COSMIC_PLAYER==='; pgrep -a cosmic-player || echo CP_NOT_RUNNING; tail -n 15 /tmp/cplayer.log; } > /dev/ttyS0"
+          pkill -9 cosmic-player 2>/dev/null || true
+          sleep 1
+
+          # --- Full Calamares Install to empty 25 GiB /dev/vdb ---
+          export QT_AUTO_SCREEN_SCALE_FACTOR=1
+          xhost +si:localuser:root >/dev/null 2>&1 || true
+          sudo mv /etc/fstab /etc/fstab.orig.calamares 2>/dev/null || true
+          sudo -E env DISPLAY="${DISPLAY:-:0}" WAYLAND_DISPLAY="${WAYLAND_DISPLAY:-wayland-1}" XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/1000}" \
+            calamares >/tmp/cal_full.log 2>&1 &
+          sleep 7
+          log "ACT|cal_drive"
+          sleep 50
+          for i in $(seq 1 90); do
+            if ! pgrep -x calamares >/dev/null 2>&1; then
+              log "CAL_EXITED_AT_$i"
+              break
+            fi
+            if [ $((i % 6)) -eq 0 ]; then
+              log "SNAP|v_cal_prog_${i}"
+              sudo sh -c "{ echo '--- TICK $i ---'; lsblk -o NAME,SIZE,FSTYPE,MOUNTPOINTS; } > /dev/ttyS0"
+            fi
+            sleep 10
+          done
+          log "SNAP|v_cal_end"
+          sudo sh -c "{ echo '===CAL_LOG==='; tail -n 100 /tmp/cal_full.log 2>&1; echo '===LSBLK_AFTER==='; lsblk -f; echo '===READY_REBOOT==='; } > /dev/ttyS0"
+          pkill -9 calamares 2>/dev/null || true
+          sleep 2
+          sudo poweroff
+          EOF
+          chmod 0755 /tmp/iv/assets/run_iv.sh
+
+          truncate -s 16M /tmp/iv/assets.img
+          mkfs.ext4 -q -F -L oyoiv /tmp/iv/assets.img
+          mkdir -p /tmp/iv/mnt
+          sudo mount -o loop /tmp/iv/assets.img /tmp/iv/mnt
+          sudo cp /tmp/iv/assets/sample.mp4 /tmp/iv/assets/run_iv.sh /tmp/iv/mnt/
+          sudo chmod 0755 /tmp/iv/mnt/run_iv.sh
+          sudo umount /tmp/iv/mnt
+          qemu-img create -f qcow2 /tmp/iv/install-target.qcow2 25G
+
+      - name: Write QMP/monitor helper
+        run: |
+          cat <<'PYEOF' > /tmp/iv/qctl.py
+          import json, socket, sys, time
+          MON, QMP = "/tmp/iv/mon.sock", "/tmp/iv/qmp.sock"
+          KEYMAP = {
+              " ": "spc", "\n": "ret", "-": "minus", "_": "shift-minus",
+              ".": "dot", "/": "slash", ":": "shift-semicolon", ";": "semicolon",
+              "=": "equal", ">": "shift-dot", "<": "shift-comma", "'": "apostrophe",
+              '"': "shift-apostrophe", ",": "comma", "\\": "backslash",
+              "|": "shift-backslash", "&": "shift-7", "$": "shift-4",
+              "~": "shift-grave_accent", "+": "shift-equal", "(": "shift-9",
+              ")": "shift-0", "[": "bracket_left", "]": "bracket_right",
+              "{": "shift-bracket_left", "}": "shift-bracket_right",
+              "!": "shift-1", "@": "shift-2", "#": "shift-3", "%": "shift-5",
+              "^": "shift-6", "*": "shift-8", "?": "shift-slash", "`": "grave_accent",
+          }
+          def mon_cmd(line, wait=0.12):
+              for _ in range(8):
+                  try:
+                      s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                      s.settimeout(10); s.connect(MON)
+                      try: s.recv(4096)
+                      except Exception: pass
+                      s.sendall((line + "\n").encode()); time.sleep(wait)
+                      try: s.recv(4096)
+                      except Exception: pass
+                      s.close(); return
+                  except Exception as e:
+                      last = e; time.sleep(0.4)
+              raise last
+          def qmp_click(x, y, button="left", w=1920, h=1080):
+              ax = int(round(x * 32767 / (w - 1)))
+              ay = int(round(y * 32767 / (h - 1)))
+              s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+              s.settimeout(10); s.connect(QMP); f = s.makefile("rwb")
+              f.readline(); f.write(b'{"execute":"qmp_capabilities"}\n'); f.flush(); f.readline()
+              def send(ev):
+                  f.write((json.dumps({"execute":"input-send-event","arguments":{"events":ev}})+"\n").encode())
+                  f.flush(); f.readline()
+              send([{"type":"abs","data":{"axis":"x","value":ax}},{"type":"abs","data":{"axis":"y","value":ay}}])
+              time.sleep(0.2)
+              send([{"type":"btn","data":{"down":True,"button":button}}])
+              time.sleep(0.1)
+              send([{"type":"btn","data":{"down":False,"button":button}}])
+              time.sleep(0.2); f.close(); s.close()
+          def type_str(text, delay=0.04):
+              for ch in text:
+                  if ch in KEYMAP: k = KEYMAP[ch]
+                  elif ch.isupper(): k = "shift-" + ch.lower()
+                  else: k = ch
+                  mon_cmd(f"sendkey {k}", wait=delay)
+          def ppm_probe(path):
+              with open(path, "rb") as f: raw = f.read()
+              pos = 0; header = []
+              while len(header) < 3:
+                  nl = raw.index(b"\n", pos); tok = raw[pos:nl].strip(); pos = nl + 1
+                  if not tok.startswith(b"#"): header.append(tok)
+              w, h = map(int, header[1].split()); data = raw[pos:]
+              def px(x, y):
+                  i = (y * w + x) * 3; return (data[i], data[i+1], data[i+2])
+              return w, h, px(100, 100), px(200, 800), px(960, 15)
+          mode = sys.argv[1]
+          if mode == "dump": mon_cmd(f"screendump {sys.argv[2]}", wait=0.7)
+          elif mode == "key": mon_cmd(f"sendkey {sys.argv[2]}", wait=0.25)
+          elif mode == "click": qmp_click(int(sys.argv[2]), int(sys.argv[3]), sys.argv[4] if len(sys.argv)>4 else "left")
+          elif mode == "type":
+              delay = float(sys.argv[4]) if len(sys.argv) > 4 else 0.04
+              type_str(sys.argv[2], delay=delay)
+              if len(sys.argv) > 3 and sys.argv[3] == "ret": mon_cmd("sendkey ret", wait=0.25)
+          elif mode == "wait_greeter":
+              tmp = "/tmp/iv/probe.ppm"
+              for s in range(int(sys.argv[2])):
+                  mon_cmd(f"screendump {tmp}", wait=0.4)
+                  try:
+                      w, h, p1, p2, pt = ppm_probe(tmp)
+                      if w >= 1280 and p1[0] > p1[1] + 6 and p1[2] > p1[1] + 6 and pt[0] > pt[1] + 6 and pt[2] > pt[1] + 6:
+                          print(f"GREETER_OK at {s}", flush=True); sys.exit(0)
+                  except Exception: pass
+                  time.sleep(1.5)
+              sys.exit(1)
+          elif mode == "wait_desktop":
+              tmp = "/tmp/iv/probe.ppm"
+              for s in range(int(sys.argv[2])):
+                  mon_cmd(f"screendump {tmp}", wait=0.4)
+                  try:
+                      w, h, p1, p2, pt = ppm_probe(tmp)
+                      if w >= 1280 and p1[2] > p1[1] > p1[0] and p2[1] > p2[0] + 30 and p2[2] > p2[0] + 40:
+                          print(f"DESKTOP_OK at {s}", flush=True); sys.exit(0)
+                  except Exception: pass
+                  time.sleep(1.5)
+              sys.exit(1)
+          elif mode == "quit": mon_cmd("quit", wait=0.4)
+          PYEOF
+
+      - name: Run VLC/COSMIC Player check + Full Calamares Install + ISO-Free Reboot
+        run: |
+          ISO="/tmp/iv/${ISO_NAME}"
+          OUT="/tmp/iv/out"
+          SERIAL="/tmp/iv/out/serial_live.log"
+          CTL="python3 /tmp/iv/qctl.py"
+          KVM_FLAG=""
+          [ "${KVM}" = "available" ] && KVM_FLAG="-enable-kvm -cpu host"
+          : > "$SERIAL"
+
+          rm -f /tmp/iv/mon.sock /tmp/iv/qmp.sock
+          qemu-system-x86_64 $KVM_FLAG -m 8192 -smp 4 \
+            -device virtio-vga,xres=1920,yres=1080 \
+            -bios /usr/share/ovmf/OVMF.fd \
+            -cdrom "$ISO" -boot d \
+            -drive file=/tmp/iv/assets.img,format=raw,if=virtio,readonly=on \
+            -drive file=/tmp/iv/install-target.qcow2,format=qcow2,if=virtio \
+            -audiodev none,id=snd0 -device ich9-intel-hda -device hda-duplex,audiodev=snd0 \
+            -usb -device usb-tablet \
+            -display none \
+            -serial file:"$SERIAL" \
+            -monitor unix:/tmp/iv/mon.sock,server,nowait \
+            -qmp unix:/tmp/iv/qmp.sock,server,nowait \
+            -no-reboot 2>"$OUT/qemu_live.err" &
+          QPID=$!
+
+          for i in $(seq 1 25); do [ -S /tmp/iv/mon.sock ] && [ -S /tmp/iv/qmp.sock ] && break; sleep 1; done
+          $CTL wait_greeter 120
+          sleep 2
+          $CTL type "live" ret 0.12
+          if ! $CTL wait_desktop 30; then
+            $CTL key ctrl-a; $CTL key backspace; $CTL type "live" ret 0.12
+            $CTL wait_desktop 30
+          fi
+          sleep 8
+          $CTL key alt-f4; sleep 1.5
+          $CTL key meta_l-t; sleep 2.5
+          $CTL type 'sudo mount -o ro /dev/vda /mnt && /mnt/run_iv.sh' ret 0.025
+
+          SEEN=""
+          for tick in $(seq 1 1100); do
+            if [ -f "$SERIAL" ]; then
+              while IFS= read -r line; do
+                line="${line%$'\r'}"
+                case "$line" in
+                  ACT\|cal_drive)
+                    if ! echo "$SEEN" | grep -q ":cal_drive:"; then
+                      SEEN="${SEEN}:cal_drive:"
+                      $CTL dump "$OUT/v_cal_1_welcome.ppm"
+                      $CTL key alt-n; sleep 3
+                      $CTL key alt-n; sleep 3
+                      $CTL key alt-n; sleep 4
+                      # Click Erase disk (also try Alt+N only after verifying radio)
+                      $CTL click 655 268; sleep 0.6
+                      $CTL click 703 300; sleep 0.6
+                      $CTL click 900 300; sleep 1.0
+                      $CTL dump "$OUT/v_cal_2_partition.ppm"
+                      $CTL key alt-n; sleep 3
+                      $CTL dump "$OUT/v_cal_3_users.ppm"
+                      $CTL type 'oyo'; $CTL key tab
+                      $CTL type 'oyo'; $CTL key tab
+                      $CTL type 'oyo-installed'; $CTL key tab
+                      $CTL type 'installpass'; $CTL key tab
+                      $CTL type 'installpass'; sleep 1
+                      $CTL key alt-n; sleep 3
+                      $CTL dump "$OUT/v_cal_4_summary.ppm"
+                      # Click EXACT Install button measured from grid (1375, 900) AND also send Alt+I!
+                      $CTL click 1375 900; sleep 2.0
+                      $CTL dump "$OUT/v_cal_5_confirm.ppm"
+                      $CTL key alt-i; sleep 1.5
+                      # Fallback click on typical QMessageBox "Install now" button if still open
+                      $CTL dump "$OUT/v_cal_6_after_confirm.ppm"
+                      $CTL click 1090 560; sleep 2.0
+                      $CTL click 1020 560; sleep 2.0
+                      $CTL dump "$OUT/v_cal_7_installing.ppm"
+                    fi ;;
+                  SNAP\|*)
+                    sn=$(echo "$line" | cut -d'|' -f2)
+                    if ! echo "$SEEN" | grep -q ":$sn:"; then
+                      SEEN="${SEEN}:$sn:"
+                      $CTL dump "$OUT/${sn}.ppm" 2>/dev/null || true
+                    fi ;;
+                esac
+              done < "$SERIAL"
+            fi
+            kill -0 "$QPID" 2>/dev/null || break
+            sleep 1
+          done
+          wait "$QPID" 2>/dev/null || true
+
+          # === SESSION B: Reboot ONLY installed /dev/vdb (NO ISO!) ===
+          SERIAL2="/tmp/iv/out/serial_installed.log"
+          : > "$SERIAL2"
+          rm -f /tmp/iv/mon.sock /tmp/iv/qmp.sock
+          qemu-system-x86_64 $KVM_FLAG -m 4096 -smp 4 \
+            -device virtio-vga,xres=1920,yres=1080 \
+            -bios /usr/share/ovmf/OVMF.fd \
+            -drive file=/tmp/iv/install-target.qcow2,format=qcow2,if=virtio \
+            -audiodev none,id=snd0 -device ich9-intel-hda -device hda-duplex,audiodev=snd0 \
+            -usb -device usb-tablet \
+            -display none \
+            -serial file:"$SERIAL2" \
+            -monitor unix:/tmp/iv/mon.sock,server,nowait \
+            -qmp unix:/tmp/iv/qmp.sock,server,nowait \
+            -no-reboot 2>"$OUT/qemu_installed.err" &
+          QPID2=$!
+          for i in $(seq 1 25); do [ -S /tmp/iv/mon.sock ] && break; sleep 1; done
+          sleep 10
+          $CTL dump "$OUT/v_boot_1_noiso.ppm"
+          if $CTL wait_greeter 100; then
+            sleep 3
+            $CTL dump "$OUT/v_boot_2_greeter.ppm"
+            $CTL type 'installpass' ret 0.12
+            if $CTL wait_desktop 35; then
+              sleep 6
+              $CTL dump "$OUT/v_boot_3_desktop.ppm"
+              $CTL key alt-f4; sleep 1.5
+              $CTL key meta_l-t; sleep 3
+              $CTL type 'findmnt /; lsblk -f; cat /etc/os-release' ret 0.03
+              sleep 3
+              $CTL dump "$OUT/v_boot_4_verified.ppm"
+              $CTL type 'sudo sh -c "{ echo ===INSTALLED_OK===; findmnt /; lsblk -f; cat /etc/os-release; } > /dev/ttyS0"' ret 0.02
+              sleep 2
+            else
+              $CTL dump "$OUT/v_boot_3_login_failed.ppm"
+            fi
+          else
+            $CTL dump "$OUT/v_boot_2_no_greeter.ppm"
+          fi
+          $CTL quit 2>/dev/null || true
+          wait "$QPID2" 2>/dev/null || true
+
+          for f in "$OUT"/*.ppm; do
+            [ -f "$f" ] && convert "$f" "${f%.ppm}.png" && rm -f "$f"
+          done
+          echo "=== SERIAL LIVE ==="
+          cat "$SERIAL" || true
+          echo "=== SERIAL INSTALLED ==="
+          cat "$SERIAL2" || true
+
+      - name: Upload install & VLC verification artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: on-your-own-1.2.2-install-and-vlc
+          path: /tmp/iv/out/
+          retention-days: 30
