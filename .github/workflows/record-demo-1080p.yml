@@ -6,7 +6,7 @@ on:
       release_tag:
         description: "GitHub Release tag to boot and record"
         required: false
-        default: "v1.2.1"
+        default: "v1.2.3"
 
 permissions:
   contents: write
@@ -38,7 +38,7 @@ jobs:
       - name: Download & recombine ISO from GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAG: ${{ inputs.release_tag || 'v1.2.1' }}
+          TAG: ${{ inputs.release_tag || 'v1.2.3' }}
         run: |
           mkdir -p /tmp/demo/dl /tmp/demo/out /tmp/demo/assets
           gh release download "$TAG" -R "${{ github.repository }}" -D /tmp/demo/dl --pattern "*.iso.*"
@@ -51,19 +51,15 @@ jobs:
 
       - name: Build safe test .exe, media, live runner script & empty 25 GB virtual disk
         run: |
-          # 1. Safe source-transparent 64-bit Windows GUI test executable
+          # 1. Safe source-transparent 64-bit Windows test executable (non-blocking proof marker)
           cat <<'CEOF' > /tmp/demo/assets/hello_oyo.c
-          #include <windows.h>
           #include <stdio.h>
           int main(void) {
-              printf("On Your Own 1.2.1 Proton test OK!\n");
-              fflush(stdout);
-              MessageBoxA(
-                  NULL,
-                  "On Your Own 1.2.1 Proton/umu-run Test OK!\nSafe 64-bit Windows .exe launched directly.",
-                  "On Your Own - Proton Test",
-                  MB_OK | MB_ICONINFORMATION
-              );
+              FILE *f = fopen("oyo_demo_ok.txt", "w");
+              if (!f) return 2;
+              fprintf(f, "On Your Own 1.2.3 Proton/umu-run Test OK!\n");
+              fclose(f);
+              printf("On Your Own 1.2.3 Proton test OK!\n");
               return 0;
           }
           CEOF
@@ -78,10 +74,10 @@ jobs:
 
           # 3. Sample document for LibreOffice Writer
           cat <<'TEOF' > /tmp/demo/assets/demo-doc.txt
-          On Your Own Linux 1.2.1 (Debian Testing + COSMIC Desktop)
+          On Your Own Linux 1.2.3 (Debian Testing + COSMIC Desktop)
 
           This is a real live session running inside a 1080p KVM virtual machine.
-          LibreOffice Writer opened this sample document directly from ~/Documents.
+          LibreOffice Writer (native GTK3) opened this sample document directly from ~/Documents.
           TEOF
 
           # 4. In-terminal runner for Sections 6-11 (never loses keyboard focus!)
@@ -173,34 +169,40 @@ jobs:
           # === SECTION 8: Browser, office app & media player ===
           log_serial "MARK|8|8/11  Firefox ESR, LibreOffice Writer and VLC"
           firefox-esr >/dev/null 2>&1 &
-          sleep 10
+          sleep 12
           log_serial "SNAP|s08_firefox"
-          pkill firefox-esr || true
+          sleep 3
+          pkill -9 firefox-esr || pkill -9 firefox || true
           sleep 1.5
 
-          libreoffice --writer "$HOME/Documents/demo-doc.txt" >/dev/null 2>&1 &
-          sleep 11
+          libreoffice --norestore --writer "$HOME/Documents/demo-doc.txt" >/dev/null 2>&1 &
+          sleep 13
           log_serial "SNAP|s08_libreoffice"
-          pkill soffice.bin || true
+          sleep 3
+          pkill -9 soffice.bin || true
           sleep 1.5
 
-          vlc --no-video-title-show "$HOME/Videos/sample.mp4" >/dev/null 2>&1 &
-          sleep 8
+          /usr/local/bin/oyo-vlc-launch --no-video-title-show --loop "$HOME/Videos/sample.mp4" >/dev/null 2>&1 &
+          sleep 11
           log_serial "SNAP|s08_vlc"
-          pkill vlc || true
+          sleep 3
+          pkill -9 vlc || true
           sleep 1.5
 
           # === SECTION 9: Safe test .exe with Proton (umu-run) ===
           log_serial "MARK|9|9/11  Safe test .exe with Proton (umu-run)"
           clear
-          echo "=== Safe Windows .exe Proton Test ==="
+          echo "=== Safe Windows .exe Proton Test (On Your Own 1.2.3) ==="
           ls -lh "$HOME/Desktop/Hello Test/hello_oyo.exe"
           echo "MIME default: $(xdg-mime query default application/x-ms-dos-executable)"
-          df -h /
-          timeout 60 /usr/local/bin/oyo-run-exe "$HOME/Desktop/Hello Test/hello_oyo.exe" 2>&1 | tee /tmp/exe-run.log
+          grep "GAMEID=" /usr/local/bin/oyo-run-exe
+          rm -f "$HOME/Desktop/Hello Test/oyo_demo_ok.txt"
+          timeout 180 /usr/local/bin/oyo-run-exe "$HOME/Desktop/Hello Test/hello_oyo.exe" 2>&1 | tee /tmp/exe-run.log
           EXE_RC=${PIPESTATUS[0]}
           echo "=== oyo-run-exe exit code: $EXE_RC ===" | tee -a /tmp/exe-run.log
-          sleep 2
+          ls -la "$HOME/Desktop/Hello Test/" | tee -a /tmp/exe-run.log
+          [ -f "$HOME/Desktop/Hello Test/oyo_demo_ok.txt" ] && cat "$HOME/Desktop/Hello Test/oyo_demo_ok.txt" | tee -a /tmp/exe-run.log
+          sleep 4
           log_serial "SNAP|s09_proton_end"
           sudo sh -c "{
             echo '===EXE_LOG==='
@@ -210,7 +212,6 @@ jobs:
             tail -n 60 /home/user/.local/state/on-your-own/exe-launcher/*.log 2>&1 || true
             echo '===EXE_END==='
           } > /dev/ttyS0"
-          # Close any leftover Proton/Wine dialog cleanly
           pkill -f hello_oyo.exe || true
           sleep 1
 
@@ -405,6 +406,7 @@ jobs:
             -cdrom "$ISO" -boot d \
             -drive file=/tmp/demo/assets.img,format=raw,if=virtio,readonly=on \
             -drive file=/tmp/demo/install-target.qcow2,format=qcow2,if=virtio \
+            -netdev user,id=net0 -device virtio-net-pci,netdev=net0 \
             -audiodev none,id=snd0 -device ich9-intel-hda -device hda-duplex,audiodev=snd0 \
             -usb -device usb-tablet \
             -display gtk,full-screen=on,zoom-to-fit=on \
@@ -614,7 +616,7 @@ jobs:
               )
 
           vf = ",".join(filters)
-          out_mp4 = "/tmp/demo/out/on-your-own-1.2.1-demo-1080p30.mp4"
+          out_mp4 = "/tmp/demo/out/on-your-own-1.2.3-demo-1080p30.mp4"
           cmd = [
               "ffmpeg", "-y", "-loglevel", "warning",
               "-i", "/tmp/demo/raw_capture.mp4",
@@ -627,13 +629,23 @@ jobs:
           subprocess.run(cmd, check=True)
           print("Done:", os.path.getsize(out_mp4), "bytes")
           PYEOF
-          ffprobe -v error -select_streams v:0 -show_entries stream=width,height,r_frame_rate,duration,nb_frames -of default=noprint_wrappers=1 /tmp/demo/out/on-your-own-1.2.1-demo-1080p30.mp4
-          ls -lh /tmp/demo/out/on-your-own-1.2.1-demo-1080p30.mp4
+          ffprobe -v error -select_streams v:0 -show_entries stream=width,height,r_frame_rate,duration,nb_frames -of default=noprint_wrappers=1 /tmp/demo/out/on-your-own-1.2.3-demo-1080p30.mp4
+          ls -lh /tmp/demo/out/on-your-own-1.2.3-demo-1080p30.mp4
 
       - name: Upload 1080p30 demo video, screenshots & logs
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: on-your-own-1.2.1-demo-1080p30
+          name: on-your-own-1.2.3-demo-1080p30
           path: /tmp/demo/out/
           retention-days: 30
+
+      - name: Attach 1080p30 demo video to public GitHub Release
+        if: success()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ inputs.release_tag || 'v1.2.3' }}
+        run: |
+          if [ -f /tmp/demo/out/on-your-own-1.2.3-demo-1080p30.mp4 ]; then
+            gh release upload "$TAG" -R "${{ github.repository }}" --clobber /tmp/demo/out/on-your-own-1.2.3-demo-1080p30.mp4
+          fi
