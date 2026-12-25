@@ -6,7 +6,7 @@ on:
       release_tag:
         description: "GitHub Release tag to boot and record"
         required: false
-        default: "v1.2.3"
+        default: "v1.4"
 
 permissions:
   contents: write
@@ -38,7 +38,7 @@ jobs:
       - name: Download & recombine ISO from GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAG: ${{ inputs.release_tag || 'v1.2.3' }}
+          TAG: ${{ inputs.release_tag || 'v1.4' }}
         run: |
           mkdir -p /tmp/demo/dl /tmp/demo/out /tmp/demo/assets
           gh release download "$TAG" -R "${{ github.repository }}" -D /tmp/demo/dl --pattern "*.iso.*"
@@ -57,9 +57,9 @@ jobs:
           int main(void) {
               FILE *f = fopen("oyo_demo_ok.txt", "w");
               if (!f) return 2;
-              fprintf(f, "On Your Own 1.2.3 Proton/umu-run Test OK!\n");
+              fprintf(f, "On Your Own 1.4 Proton/umu-run Test OK!\n");
               fclose(f);
-              printf("On Your Own 1.2.3 Proton test OK!\n");
+              printf("On Your Own 1.4 Proton test OK!\n");
               return 0;
           }
           CEOF
@@ -74,7 +74,7 @@ jobs:
 
           # 3. Sample document for LibreOffice Writer
           cat <<'TEOF' > /tmp/demo/assets/demo-doc.txt
-          On Your Own Linux 1.2.3 (Debian Testing + COSMIC Desktop)
+          On Your Own Linux 1.4 (Debian Testing + COSMIC Desktop)
 
           This is a real live session running inside a 1080p KVM virtual machine.
           LibreOffice Writer (native GTK3) opened this sample document directly from ~/Documents.
@@ -166,13 +166,19 @@ jobs:
           pkill cosmic-settings || true
           sleep 1
 
+          cosmic-settings power >/dev/null 2>&1 &
+          sleep 5
+          log_serial "SNAP|s07_power"
+          pkill cosmic-settings || true
+          sleep 1
+
           # === SECTION 8: Browser, office app & media player ===
-          log_serial "MARK|8|8/11  Firefox ESR, LibreOffice Writer and VLC"
-          firefox-esr >/dev/null 2>&1 &
+          log_serial "MARK|8|8/11  Brave Browser, LibreOffice Writer and VLC"
+          brave-browser --no-first-run --no-default-browser-check https://example.com >/dev/null 2>&1 &
           sleep 12
-          log_serial "SNAP|s08_firefox"
+          log_serial "SNAP|s08_brave"
           sleep 3
-          pkill -9 firefox-esr || pkill -9 firefox || true
+          pkill -f brave || true
           sleep 1.5
 
           libreoffice --norestore --writer "$HOME/Documents/demo-doc.txt" >/dev/null 2>&1 &
@@ -192,7 +198,7 @@ jobs:
           # === SECTION 9: Safe test .exe with Proton (umu-run) ===
           log_serial "MARK|9|9/11  Safe test .exe with Proton (umu-run)"
           clear
-          echo "=== Safe Windows .exe Proton Test (On Your Own 1.2.3) ==="
+          echo "=== Safe Windows .exe Proton Test (On Your Own 1.4) ==="
           ls -lh "$HOME/Desktop/Hello Test/hello_oyo.exe"
           echo "MIME default: $(xdg-mime query default application/x-ms-dos-executable)"
           grep "GAMEID=" /usr/local/bin/oyo-run-exe
@@ -616,7 +622,7 @@ jobs:
               )
 
           vf = ",".join(filters)
-          out_mp4 = "/tmp/demo/out/on-your-own-1.2.3-demo-1080p30.mp4"
+          out_mp4 = "/tmp/demo/out/on-your-own-1.4-demo-1080p30.mp4"
           cmd = [
               "ffmpeg", "-y", "-loglevel", "warning",
               "-i", "/tmp/demo/raw_capture.mp4",
@@ -629,14 +635,14 @@ jobs:
           subprocess.run(cmd, check=True)
           print("Done:", os.path.getsize(out_mp4), "bytes")
           PYEOF
-          ffprobe -v error -select_streams v:0 -show_entries stream=width,height,r_frame_rate,duration,nb_frames -of default=noprint_wrappers=1 /tmp/demo/out/on-your-own-1.2.3-demo-1080p30.mp4
-          ls -lh /tmp/demo/out/on-your-own-1.2.3-demo-1080p30.mp4
+          ffprobe -v error -select_streams v:0 -show_entries stream=width,height,r_frame_rate,duration,nb_frames -of default=noprint_wrappers=1 /tmp/demo/out/on-your-own-1.4-demo-1080p30.mp4
+          ls -lh /tmp/demo/out/on-your-own-1.4-demo-1080p30.mp4
 
       - name: Upload 1080p30 demo video, screenshots & logs
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: on-your-own-1.2.3-demo-1080p30
+          name: on-your-own-1.4-demo-1080p30
           path: /tmp/demo/out/
           retention-days: 30
 
@@ -644,8 +650,8 @@ jobs:
         if: success()
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAG: ${{ inputs.release_tag || 'v1.2.3' }}
+          TAG: ${{ inputs.release_tag || 'v1.4' }}
         run: |
-          if [ -f /tmp/demo/out/on-your-own-1.2.3-demo-1080p30.mp4 ]; then
-            gh release upload "$TAG" -R "${{ github.repository }}" --clobber /tmp/demo/out/on-your-own-1.2.3-demo-1080p30.mp4
+          if [ -f /tmp/demo/out/on-your-own-1.4-demo-1080p30.mp4 ]; then
+            gh release upload "$TAG" -R "${{ github.repository }}" --clobber /tmp/demo/out/on-your-own-1.4-demo-1080p30.mp4
           fi
