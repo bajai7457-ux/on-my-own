@@ -143,20 +143,28 @@ jobs:
           }
 
           def cmd(line, wait=0.25):
-              s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-              s.settimeout(10)
-              s.connect(SOCK)
-              try:
-                  s.recv(4096)
-              except Exception:
-                  pass
-              s.sendall((line + "\n").encode())
-              time.sleep(wait)
-              try:
-                  s.recv(4096)
-              except Exception:
-                  pass
-              s.close()
+              last_err = None
+              for _ in range(5):
+                  try:
+                      s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                      s.settimeout(10)
+                      s.connect(SOCK)
+                      try:
+                          s.recv(4096)
+                      except Exception:
+                          pass
+                      s.sendall((line + "\n").encode())
+                      time.sleep(wait)
+                      try:
+                          s.recv(4096)
+                      except Exception:
+                          pass
+                      s.close()
+                      return
+                  except Exception as e:
+                      last_err = e
+                      time.sleep(0.5)
+              raise last_err
 
           def type_str(text, delay=0.06):
               for ch in text:
@@ -190,7 +198,7 @@ jobs:
           fi
 
           touch "$AUDIT_LOG"
-          xvfb-run -s "-screen 0 1280x720x24" bash -c '
+          xvfb-run -a -s "-screen 0 1280x720x24" bash -c '
             set -e
             openbox &
             sleep 1
@@ -198,6 +206,7 @@ jobs:
               -c:v libx264 -pix_fmt yuv420p "'"$VIDEO"'" &
             FFPID=$!
 
+            rm -f /tmp/vmtest/qemu-mon.sock
             qemu-system-x86_64 '"$KVM_FLAG"' -m 4096 -smp 4 \
               -device virtio-vga,xres=1280,yres=720 \
               -bios /usr/share/ovmf/OVMF.fd \
@@ -206,14 +215,33 @@ jobs:
               -display gtk,full-screen=on,zoom-to-fit=on \
               -serial file:"'"$AUDIT_LOG"'" \
               -monitor unix:/tmp/vmtest/qemu-mon.sock,server,nowait \
-              -no-reboot &
+              -no-reboot 2>/tmp/vmtest/out/qemu-test1.err &
             QPID=$!
 
-            sleep 2
+            # Wait up to 25s for QEMU monitor socket
+            for i in $(seq 1 25); do
+              if [ -S /tmp/vmtest/qemu-mon.sock ]; then
+                echo "QEMU monitor ready after ${i}s"
+                break
+              fi
+              if ! kill -0 $QPID 2>/dev/null; then
+                echo "QEMU exited early! stderr:"
+                cat /tmp/vmtest/out/qemu-test1.err || true
+                exit 1
+              fi
+              sleep 1
+            done
+            if [ ! -S /tmp/vmtest/qemu-mon.sock ]; then
+              echo "QEMU monitor socket never appeared! stderr:"
+              cat /tmp/vmtest/out/qemu-test1.err || true
+              exit 1
+            fi
+
+            sleep 4
             python3 /tmp/vmtest/qemu_ctl.py dump /tmp/vmtest/out/01_uefi_grub.ppm
-            sleep 33
+            sleep 32
             python3 /tmp/vmtest/qemu_ctl.py dump /tmp/vmtest/out/02_uefi_plymouth.ppm
-            sleep 45
+            sleep 52
             python3 /tmp/vmtest/qemu_ctl.py dump /tmp/vmtest/out/03_uefi_greeter.ppm
 
             # Log into COSMIC Wayland desktop as user / live
@@ -256,8 +284,10 @@ jobs:
             wait $FFPID 2>/dev/null || true
           '
 
+          echo "=== qemu-test1.err ==="
+          cat /tmp/vmtest/out/qemu-test1.err || true
           for f in /tmp/vmtest/out/*.ppm; do
-            convert "$f" "${f%.ppm}.png" && rm -f "$f"
+            [ -f "$f" ] && convert "$f" "${f%.ppm}.png" && rm -f "$f"
           done
           ls -lh /tmp/vmtest/out/
           echo "========== IN-VM AUDIT LOG =========="
@@ -265,6 +295,7 @@ jobs:
           grep -q "=== OYO_AUDIT_DONE ===" "$AUDIT_LOG" || echo "::warning::Audit script did not finish cleanly"
 
       - name: Test 2 — UEFI (std VGA fallback, non-virtio) to greeter
+        if: ${{ !cancelled() }}
         run: |
           ISO="/tmp/vmtest/${ISO_NAME}"
           KVM_FLAG=""
@@ -278,16 +309,19 @@ jobs:
             -cdrom "$ISO" -boot d \
             -display none \
             -monitor unix:/tmp/vmtest/qemu-mon.sock,server,nowait \
-            -no-reboot &
+            -no-reboot 2>/tmp/vmtest/out/qemu-test2.err &
           QPID=$!
+          for i in $(seq 1 20); do [ -S /tmp/vmtest/qemu-mon.sock ] && break; sleep 1; done
           sleep 88
           python3 /tmp/vmtest/qemu_ctl.py dump /tmp/vmtest/out/09_uefi_stdvga_greeter.ppm
           python3 /tmp/vmtest/qemu_ctl.py quit || true
           wait $QPID 2>/dev/null || true
+          cat /tmp/vmtest/out/qemu-test2.err || true
           convert /tmp/vmtest/out/09_uefi_stdvga_greeter.ppm /tmp/vmtest/out/09_uefi_stdvga_greeter.png
           rm -f /tmp/vmtest/out/09_uefi_stdvga_greeter.ppm
 
       - name: Test 3 — Legacy BIOS (SeaBIOS / ISOLINUX 5s auto-boot)
+        if: ${{ !cancelled() }}
         run: |
           ISO="/tmp/vmtest/${ISO_NAME}"
           KVM_FLAG=""
@@ -300,16 +334,18 @@ jobs:
             -cdrom "$ISO" -boot d \
             -display none \
             -monitor unix:/tmp/vmtest/qemu-mon.sock,server,nowait \
-            -no-reboot &
+            -no-reboot 2>/tmp/vmtest/out/qemu-test3.err &
           QPID=$!
-          sleep 3
+          for i in $(seq 1 20); do [ -S /tmp/vmtest/qemu-mon.sock ] && break; sleep 1; done
+          sleep 2
           python3 /tmp/vmtest/qemu_ctl.py dump /tmp/vmtest/out/10_bios_isolinux_menu.ppm
-          sleep 27
+          sleep 28
           python3 /tmp/vmtest/qemu_ctl.py dump /tmp/vmtest/out/11_bios_after_autoboot.ppm
           python3 /tmp/vmtest/qemu_ctl.py quit || true
           wait $QPID 2>/dev/null || true
+          cat /tmp/vmtest/out/qemu-test3.err || true
           for f in /tmp/vmtest/out/10_bios_isolinux_menu.ppm /tmp/vmtest/out/11_bios_after_autoboot.ppm; do
-            convert "$f" "${f%.ppm}.png" && rm -f "$f"
+            [ -f "$f" ] && convert "$f" "${f%.ppm}.png" && rm -f "$f"
           done
           ls -lh /tmp/vmtest/out/
 
