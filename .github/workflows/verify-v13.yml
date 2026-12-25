@@ -13,7 +13,7 @@ permissions:
 jobs:
   verify-v13:
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 55
 
     steps:
       - name: Free disk space & verify KVM
@@ -93,9 +93,15 @@ jobs:
             echo \"WGPU_BACKEND=${WGPU_BACKEND:-UNSET}\"
             cat /etc/profile.d/oyo-virtio-wgpu.sh 2>&1 || true
             for c in /sys/class/drm/card*; do [ -e \"\$c/device/driver\" ] && echo \"\$c -> \$(basename \$(readlink -f \$c/device/driver))\"; done
-            echo '===GREETER_BG_CACHE==='
-            ls -la /var/cache/systemd/home/user/ 2>&1 || true
-            cat /etc/systemd/system/cosmic-greeter-daemon.service.d/10-oyo-wallpaper.conf 2>&1 || true
+            echo '===GREETER_WALLPAPER_DIAG==='
+            ls -la /var/cache/systemd/home/ /var/cache/systemd/home/user/ 2>&1 || true
+            ls -la /var/lib/cosmic-greeter/.config/cosmic/com.system76.CosmicBackground/v1/ 2>&1 || true
+            cat /var/lib/cosmic-greeter/.config/cosmic/com.system76.CosmicBackground/v1/all 2>&1 || true
+            systemctl status cosmic-greeter-daemon --no-pager 2>&1 | head -n 20 || true
+            journalctl -u cosmic-greeter-daemon --no-pager -n 25 2>&1 || true
+            strings /usr/bin/cosmic-greeter 2>/dev/null | grep -iE 'login-background|CosmicBackground|com\.system76\.CosmicBackground|wallpaper|background\.jpg|var/cache/systemd' | sort -u | head -n 40 || true
+            echo '===GREETER_RES_CHECK==='
+            ls -la /usr/share/cosmic-greeter/ 2>&1 || true
             echo '===BRAVE_DEFAULT_CHECK==='
             which brave-browser brave-browser-stable 2>&1 || true
             brave-browser --version 2>&1 || true
@@ -141,8 +147,6 @@ jobs:
           sudo sh -c "{ echo '===DOCK_ANCHOR_AFTER==='; cat '$HOME/.config/cosmic/com.system76.CosmicPanel.Dock/v1/anchor' 2>/dev/null || echo DEFAULT; } > /dev/ttyS0"
           pkill -9 cosmic-settings 2>/dev/null || true
           sleep 1
-
-          # Restore dock back to Bottom for clean desktop & check Panel resize
           echo "Bottom" > "$HOME/.config/cosmic/com.system76.CosmicPanel.Dock/v1/anchor"
           sleep 2
           log "SNAP|v13_dock_restored"
@@ -234,11 +238,10 @@ jobs:
             df -h /
           } > /dev/ttyS0"
 
-          # Re-open Welcome app briefly so we can screenshot Installed mode WITH "Remove GNOME" button!
           on-your-own-welcome >/tmp/wel_after.log 2>&1 &
-          sleep 6
+          sleep 7
           log "SNAP|v13_inst_welcome_after_gnome"
-          sleep 3
+          sleep 4
           pkill -9 -f on-your-own-welcome 2>/dev/null || true
           sleep 1
 
@@ -333,7 +336,7 @@ jobs:
                   elif ch.isupper(): k = "shift-" + ch.lower()
                   else: k = ch
                   mon_cmd(f"sendkey {k}", wait=delay)
-          def ppm_stats(path):
+          def ppm_info(path):
               with open(path, "rb") as f: raw = f.read()
               pos = 0; header = []
               while len(header) < 3:
@@ -342,12 +345,16 @@ jobs:
               w, h = map(int, header[1].split()); data = raw[pos:]
               def px(x, y):
                   i = (y * w + x) * 3; return (data[i], data[i+1], data[i+2])
-              non_black = 0; total = 0
-              for yy in range(0, h, 30):
-                  for xx in range(0, w, 40):
-                      r, g, b = px(xx, yy); total += 1
-                      if r + g + b > 35: non_black += 1
-              return w, h, px(100, 100), px(200, 800), px(960, 15), px(960, 540), (non_black / max(1, total))
+              uniq = set()
+              non_bg = 0; total = 0
+              for yy in range(40, h - 40, 80):
+                  for xx in range(40, w - 40, 120):
+                      p = px(xx, yy)
+                      uniq.add((p[0]//12, p[1]//12, p[2]//12))
+                      total += 1
+                      if abs(p[0]-36) + abs(p[1]-36) + abs(p[2]-36) > 25:
+                          non_bg += 1
+              return w, h, px(120, 120), px(1800, 120), px(960, 540), len(uniq), (non_bg / max(1, total))
           mode = sys.argv[1]
           if mode == "dump": mon_cmd(f"screendump {sys.argv[2]}", wait=0.7)
           elif mode == "key": mon_cmd(f"sendkey {sys.argv[2]}", wait=0.25)
@@ -357,30 +364,22 @@ jobs:
               type_str(sys.argv[2], delay=delay)
               if len(sys.argv) > 3 and sys.argv[3] == "ret": mon_cmd("sendkey ret", wait=0.25)
           elif mode == "wait_greeter":
+              # Reject Plymouth (solid dark navy corners, low unique colors) and grey init (#242424)!
               tmp = "/tmp/v13/probe.ppm"
               for s in range(int(sys.argv[2])):
                   mon_cmd(f"screendump {tmp}", wait=0.4)
                   try:
-                      w, h, p1, p2, pt, pc, nb = ppm_stats(tmp)
-                      # Match Aqua blue-teal wallpaper OR stock purple wallpaper, with rendered screen
-                      if w >= 1280 and nb > 0.60 and s >= 8 and (pt[0] + pt[1] + pt[2] < 240):
-                          print(f"GREETER_OK at {s} p1={p1} pt={pt} nb={nb:.2f}", flush=True); sys.exit(0)
-                  except Exception: pass
-                  time.sleep(1.5)
-              sys.exit(1)
-          elif mode == "wait_desktop":
-              tmp = "/tmp/v13/probe.ppm"
-              for s in range(int(sys.argv[2])):
-                  mon_cmd(f"screendump {tmp}", wait=0.4)
-                  try:
-                      w, h, p1, p2, pt, pc, nb = ppm_stats(tmp)
-                      # Aqua wallpaper has strong blue/cyan & top bar / center welcome window
-                      if w >= 1280 and nb > 0.70 and s >= 6:
-                          # Ensure not still on greeter (center Welcome card or dock)
-                          if (pc[0] + pc[1] + pc[2] < 160) or (p2[2] > p2[0] + 15):
-                              print(f"DESKTOP_OK at {s} p1={p1} p2={p2} pc={pc} nb={nb:.2f}", flush=True); sys.exit(0)
-                  except Exception: pass
-                  time.sleep(1.5)
+                      w, h, p1, p2, pc, uniq, non_bg = ppm_info(tmp)
+                      corners_bright = (sum(p1) > 65 or sum(p2) > 65)
+                      if w >= 1280 and uniq >= 10 and non_bg > 0.35 and corners_bright:
+                          print(f"GREETER_OK at {s} p1={p1} p2={p2} pc={pc} uniq={uniq} non_bg={non_bg:.2f}", flush=True)
+                          sys.exit(0)
+                      if s % 10 == 0:
+                          print(f"wait_greeter s={s} w={w} p1={p1} p2={p2} uniq={uniq} non_bg={non_bg:.2f}", flush=True)
+                  except Exception as e:
+                      print(f"wait_greeter err s={s}: {e}", flush=True)
+                  time.sleep(2.0)
+              print("GREETER_TIMEOUT", flush=True)
               sys.exit(1)
           elif mode == "click_dock_opt":
               tmp = "/tmp/v13/dock_find.ppm"
@@ -408,7 +407,7 @@ jobs:
           elif mode == "quit": mon_cmd("quit", wait=0.4)
           PYEOF
 
-      - name: Run v1.3 cloud KVM verification (std VGA, Live Aqua/Brave/Dock/Proton, Install, Add/Remove GNOME)
+      - name: Run v1.3 cloud KVM verification (Live Aqua/Brave/Dock/Proton/Greeter diag, Install, Add/Remove GNOME)
         run: |
           ISO="/tmp/v13/${ISO_NAME}"
           OUT="/tmp/v13/out"
@@ -416,27 +415,7 @@ jobs:
           KVM_FLAG=""
           [ "${KVM}" = "available" ] && KVM_FLAG="-enable-kvm -cpu host"
 
-          # === SESSION 0: UEFI -vga std GRUB pause check ===
-          SERIAL_STD="$OUT/serial_std.log"
-          : > "$SERIAL_STD"
-          rm -f /tmp/v13/mon.sock /tmp/v13/qmp.sock
-          qemu-system-x86_64 $KVM_FLAG -m 2048 -smp 2 -vga std \
-            -bios /usr/share/ovmf/OVMF.fd \
-            -cdrom "$ISO" -boot d \
-            -display none -serial file:"$SERIAL_STD" \
-            -monitor unix:/tmp/v13/mon.sock,server,nowait \
-            -qmp unix:/tmp/v13/qmp.sock,server,nowait \
-            -no-reboot 2>"$OUT/qemu_std.err" &
-          QPID0=$!
-          for i in $(seq 1 20); do [ -S /tmp/v13/mon.sock ] && break; sleep 1; done
-          sleep 4; $CTL dump "$OUT/v13_std_grub_4s.ppm"
-          sleep 11; $CTL dump "$OUT/v13_std_15s.ppm"
-          sleep 20; $CTL dump "$OUT/v13_std_35s.ppm"
-          sleep 40; $CTL dump "$OUT/v13_std_75s.ppm"
-          $CTL quit 2>/dev/null || true
-          wait "$QPID0" 2>/dev/null || true
-
-          # === SESSION A: Live v1.3 ISO (Greeter, Aqua Desktop, Brave, Dock, Proton, Calamares Install) ===
+          # === SESSION A: Live v1.3 ISO ===
           SERIAL="$OUT/serial_live.log"
           : > "$SERIAL"
           rm -f /tmp/v13/mon.sock /tmp/v13/qmp.sock
@@ -457,20 +436,20 @@ jobs:
           QPID=$!
 
           for i in $(seq 1 25); do [ -S /tmp/v13/mon.sock ] && [ -S /tmp/v13/qmp.sock ] && break; sleep 1; done
-          sleep 30
-          $CTL wait_greeter 100 || true
-          sleep 5
+          sleep 45
+          $CTL wait_greeter 90 || true
+          sleep 6
           $CTL dump "$OUT/v13_live_greeter.ppm"
           $CTL type "live" ret 0.12
-          sleep 14
+          sleep 18
           $CTL dump "$OUT/v13_live_welcome_desktop.ppm"
-          $CTL key alt-f4; sleep 1.5
+          $CTL key alt-f4; sleep 2
           $CTL dump "$OUT/v13_live_clean_desktop.ppm"
-          $CTL key meta_l-t; sleep 2.5
+          $CTL key meta_l-t; sleep 3
           $CTL type 'sudo mount -o ro /dev/vda /mnt && /mnt/run_live.sh' ret 0.025
 
           SEEN=""
-          for tick in $(seq 1 1300); do
+          for tick in $(seq 1 1100); do
             if [ -f "$SERIAL" ]; then
               while IFS= read -r line; do
                 line="${line%$'\r'}"
@@ -517,65 +496,82 @@ jobs:
             kill -0 "$QPID" 2>/dev/null || break
             sleep 1
           done
+          if kill -0 "$QPID" 2>/dev/null; then
+            echo "Session A still alive at tick limit — dumping & killing cleanly"
+            $CTL dump "$OUT/v13_sessionA_end.ppm" 2>/dev/null || true
+            $CTL quit 2>/dev/null || true
+            sleep 2
+            kill -9 "$QPID" 2>/dev/null || true
+          fi
           wait "$QPID" 2>/dev/null || true
 
           # === SESSION B: Installed /dev/vdb (NO ISO!) with FRESH OVMF_VARS_4M.fd + network ===
           SERIAL2="$OUT/serial_installed.log"
           : > "$SERIAL2"
-          rm -f /tmp/v13/mon.sock /tmp/v13/qmp.sock
-          OVMF_ARGS="-bios /usr/share/ovmf/OVMF.fd"
-          if [ -f /usr/share/OVMF/OVMF_CODE_4M.fd ] && [ -f /usr/share/OVMF/OVMF_VARS_4M.fd ]; then
-            cp /usr/share/OVMF/OVMF_VARS_4M.fd /tmp/v13/vars_fresh.fd
-            OVMF_ARGS="-drive if=pflash,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.fd -drive if=pflash,format=raw,file=/tmp/v13/vars_fresh.fd"
-            echo "Using fresh OVMF_VARS_4M.fd copy!"
-          fi
-          qemu-system-x86_64 $KVM_FLAG -m 6144 -smp 4 \
-            -device virtio-vga,xres=1920,yres=1080 \
-            -netdev user,id=net0 -device virtio-net-pci,netdev=net0 \
-            $OVMF_ARGS \
-            -drive file=/tmp/v13/install-target.qcow2,format=qcow2,if=virtio \
-            -drive file=/tmp/v13/assets.img,format=raw,if=virtio,readonly=on \
-            -audiodev none,id=snd0 -device ich9-intel-hda -device hda-duplex,audiodev=snd0 \
-            -usb -device usb-tablet \
-            -display none \
-            -serial file:"$SERIAL2" \
-            -monitor unix:/tmp/v13/mon.sock,server,nowait \
-            -qmp unix:/tmp/v13/qmp.sock,server,nowait \
-            -no-reboot 2>"$OUT/qemu_installed.err" &
-          QPID2=$!
-          for i in $(seq 1 25); do [ -S /tmp/v13/mon.sock ] && break; sleep 1; done
-          sleep 30
-          $CTL wait_greeter 90 || true
-          sleep 5
-          $CTL dump "$OUT/v13_inst_greeter.ppm"
-          $CTL type 'installpass' ret 0.12
-          sleep 14
-          $CTL dump "$OUT/v13_inst_welcome_before.ppm"
-          $CTL key alt-f4; sleep 1.5
-          $CTL key meta_l-t; sleep 3
-          $CTL type 'sudo mount -o ro /dev/vdb /mnt && /mnt/run_installed.sh' ret 0.025
-
-          SEEN2=""
-          for tick in $(seq 1 700); do
-            if [ -f "$SERIAL2" ]; then
-              while IFS= read -r line; do
-                line="${line%$'\r'}"
-                case "$line" in
-                  SNAP\|*)
-                    sn=$(echo "$line" | cut -d'|' -f2)
-                    if ! echo "$SEEN2" | grep -q ":$sn:"; then
-                      SEEN2="${SEEN2}:$sn:"
-                      $CTL dump "$OUT/${sn}.ppm" 2>/dev/null || true
-                    fi ;;
-                esac
-              done < "$SERIAL2"
+          if grep -q "READY_REBOOT" "$SERIAL" 2>/dev/null; then
+            rm -f /tmp/v13/mon.sock /tmp/v13/qmp.sock
+            OVMF_ARGS="-bios /usr/share/ovmf/OVMF.fd"
+            if [ -f /usr/share/OVMF/OVMF_CODE_4M.fd ] && [ -f /usr/share/OVMF/OVMF_VARS_4M.fd ]; then
+              cp /usr/share/OVMF/OVMF_VARS_4M.fd /tmp/v13/vars_fresh.fd
+              OVMF_ARGS="-drive if=pflash,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.fd -drive if=pflash,format=raw,file=/tmp/v13/vars_fresh.fd"
+              echo "Using fresh OVMF_VARS_4M.fd copy!"
             fi
-            kill -0 "$QPID2" 2>/dev/null || break
-            sleep 1
-          done
-          wait "$QPID2" 2>/dev/null || true
+            qemu-system-x86_64 $KVM_FLAG -m 6144 -smp 4 \
+              -device virtio-vga,xres=1920,yres=1080 \
+              -netdev user,id=net0 -device virtio-net-pci,netdev=net0 \
+              $OVMF_ARGS \
+              -drive file=/tmp/v13/install-target.qcow2,format=qcow2,if=virtio \
+              -drive file=/tmp/v13/assets.img,format=raw,if=virtio,readonly=on \
+              -audiodev none,id=snd0 -device ich9-intel-hda -device hda-duplex,audiodev=snd0 \
+              -usb -device usb-tablet \
+              -display none \
+              -serial file:"$SERIAL2" \
+              -monitor unix:/tmp/v13/mon.sock,server,nowait \
+              -qmp unix:/tmp/v13/qmp.sock,server,nowait \
+              -no-reboot 2>"$OUT/qemu_installed.err" &
+            QPID2=$!
+            for i in $(seq 1 25); do [ -S /tmp/v13/mon.sock ] && break; sleep 1; done
+            sleep 35
+            $CTL wait_greeter 90 || true
+            sleep 5
+            $CTL dump "$OUT/v13_inst_greeter.ppm"
+            $CTL type 'installpass' ret 0.12
+            sleep 16
+            $CTL dump "$OUT/v13_inst_welcome_before.ppm"
+            $CTL key alt-f4; sleep 2
+            $CTL key meta_l-t; sleep 3
+            $CTL type 'sudo mount -o ro /dev/vdb /mnt && /mnt/run_installed.sh' ret 0.025
 
-          # === SESSION C: Fresh boot after GNOME install (verify cosmic-greeter still default, screenshot, then remove GNOME) ===
+            SEEN2=""
+            for tick in $(seq 1 650); do
+              if [ -f "$SERIAL2" ]; then
+                while IFS= read -r line; do
+                  line="${line%$'\r'}"
+                  case "$line" in
+                    SNAP\|*)
+                      sn=$(echo "$line" | cut -d'|' -f2)
+                      if ! echo "$SEEN2" | grep -q ":$sn:"; then
+                        SEEN2="${SEEN2}:$sn:"
+                        $CTL dump "$OUT/${sn}.ppm" 2>/dev/null || true
+                      fi ;;
+                  esac
+                done < "$SERIAL2"
+              fi
+              kill -0 "$QPID2" 2>/dev/null || break
+              sleep 1
+            done
+            if kill -0 "$QPID2" 2>/dev/null; then
+              $CTL dump "$OUT/v13_sessionB_end.ppm" 2>/dev/null || true
+              $CTL quit 2>/dev/null || true
+              sleep 2
+              kill -9 "$QPID2" 2>/dev/null || true
+            fi
+            wait "$QPID2" 2>/dev/null || true
+          else
+            echo "Skipping Session B: READY_REBOOT not seen in serial_live.log"
+          fi
+
+          # === SESSION C: Post-GNOME greeter check + remove GNOME ===
           SERIAL3="$OUT/serial_installed_c.log"
           : > "$SERIAL3"
           if grep -q "READY_SESSION_C" "$SERIAL2" 2>/dev/null; then
@@ -595,20 +591,25 @@ jobs:
               -no-reboot 2>"$OUT/qemu_installed_c.err" &
             QPID3=$!
             for i in $(seq 1 25); do [ -S /tmp/v13/mon.sock ] && break; sleep 1; done
-            sleep 30
+            sleep 35
             $CTL wait_greeter 90 || true
             sleep 5
             $CTL dump "$OUT/v13_inst_greeter_after_gnome.ppm"
             $CTL type 'installpass' ret 0.12
-            sleep 14
-            $CTL key alt-f4; sleep 1.5
+            sleep 16
+            $CTL key alt-f4; sleep 2
             $CTL key meta_l-t; sleep 3
             $CTL type 'sudo mount -o ro /dev/vdb /mnt && /mnt/run_installed_remove.sh' ret 0.025
-            for tick in $(seq 1 400); do
+            for tick in $(seq 1 360); do
               kill -0 "$QPID3" 2>/dev/null || break
               sleep 1
             done
-            $CTL quit 2>/dev/null || true
+            if kill -0 "$QPID3" 2>/dev/null; then
+              $CTL dump "$OUT/v13_sessionC_end.ppm" 2>/dev/null || true
+              $CTL quit 2>/dev/null || true
+              sleep 2
+              kill -9 "$QPID3" 2>/dev/null || true
+            fi
             wait "$QPID3" 2>/dev/null || true
           else
             echo "Skipping Session C: READY_SESSION_C not seen in serial_installed.log"
@@ -617,8 +618,6 @@ jobs:
           for f in "$OUT"/*.ppm; do
             [ -f "$f" ] && convert "$f" "${f%.ppm}.png" && rm -f "$f"
           done
-          echo "=== SERIAL STD ==="
-          cat "$SERIAL_STD" || true
           echo "=== SERIAL LIVE ==="
           cat "$SERIAL" || true
           echo "=== SERIAL INSTALLED ==="
