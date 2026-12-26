@@ -374,6 +374,32 @@ swap_isolated_desktop_profile() {
     echo "-> Isolated theme/settings profile switched: ${old_de} -> ${new_de} (stored under ~/.local/share/on-your-own/desktop-profiles/)"
 }
 
+enabled_dm_units() {
+    local seen_units=" "
+    local result=()
+    local link_target
+    link_target="$(readlink -f /etc/systemd/system/display-manager.service 2>/dev/null || true)"
+    if [ -n "$link_target" ] && [ -e "$link_target" ]; then
+        local bname
+        bname="$(basename "$link_target")"
+        seen_units="${seen_units}${bname} "
+        result+=("$bname")
+    fi
+    for dm in "${ALL_DMS[@]}"; do
+        local state
+        state="$(systemctl is-enabled "$dm" 2>/dev/null || true)"
+        if [ "$state" = "enabled" ]; then
+            local real_dm
+            real_dm="$(basename "$(readlink -f "/usr/lib/systemd/system/${dm}" 2>/dev/null || echo "$dm")")"
+            if ! echo "$seen_units" | grep -q " ${real_dm} "; then
+                seen_units="${seen_units}${real_dm} "
+                result+=("$real_dm")
+            fi
+        fi
+    done
+    echo "${result[*]:-none}"
+}
+
 set_single_display_manager() {
     local de="$1"
     local target_unit target_bin target_name
@@ -419,23 +445,12 @@ set_single_display_manager() {
     fi
 
     # Verify ONLY ONE display manager service is enabled!
-    local enabled_list=()
-    local seen_units=" "
-    for dm in "${ALL_DMS[@]}"; do
-        local state
-        state="$(systemctl is-enabled "$dm" 2>/dev/null || true)"
-        if [ "$state" = "enabled" ]; then
-            local real_dm
-            real_dm="$(basename "$(readlink -f "/usr/lib/systemd/system/${dm}" 2>/dev/null || echo "$dm")")"
-            if ! echo "$seen_units" | grep -q " ${real_dm} "; then
-                seen_units="${seen_units}${real_dm} "
-                enabled_list+=("$real_dm")
-            fi
-        fi
-    done
+    local enabled_str
+    enabled_str="$(enabled_dm_units)"
+    local enabled_list=($enabled_str)
     echo "-> Display manager symlink: $(readlink -f /etc/systemd/system/display-manager.service 2>/dev/null || echo unknown)"
-    echo "-> Enabled DM units: ${enabled_list[*]:-none}"
-    if [ "${#enabled_list[@]}" -gt 1 ]; then
+    echo "-> Enabled DM units: ${enabled_str}"
+    if [ "${enabled_list[0]}" != "none" ] && [ "${#enabled_list[@]}" -gt 1 ]; then
         echo "WARNING: Multiple DM units reported enabled: ${enabled_list[*]}" >&2
     fi
 }
@@ -460,14 +475,25 @@ EOF
     fi
 
     # 2) DM-specific session configs
+    local bg="/usr/share/backgrounds/on-your-own/aqua-waves.jpg"
     case "$de" in
         xfce)
-            mkdir -p /etc/lightdm/lightdm.conf.d
+            mkdir -p /etc/lightdm/lightdm.conf.d /etc/lightdm/lightdm-gtk-greeter.conf.d
             cat <<'EOF' > /etc/lightdm/lightdm.conf.d/50-oyo-session.conf
 [Seat:*]
 user-session=xfce
 greeter-session=lightdm-gtk-greeter
+greeter-hide-users=false
 EOF
+            if [ -f "$bg" ]; then
+                cat <<EOF > /etc/lightdm/lightdm-gtk-greeter.conf.d/50-oyo.conf
+[greeter]
+background=${bg}
+theme-name=Greybird
+icon-theme-name=Papirus-Dark
+font-name=Inter 10
+EOF
+            fi
             ;;
         cinnamon)
             mkdir -p /etc/lightdm/lightdm.conf.d
@@ -477,7 +503,16 @@ EOF
 [Seat:*]
 user-session=cinnamon
 greeter-session=${greeter}
+greeter-hide-users=false
 EOF
+            if [ -f "$bg" ]; then
+                cat <<EOF > /etc/lightdm/slick-greeter.conf
+[Greeter]
+background=${bg}
+draw-user-backgrounds=false
+draw-grid=false
+EOF
+            fi
             ;;
         kde)
             mkdir -p /etc/sddm.conf.d /var/lib/sddm
@@ -610,7 +645,7 @@ case "$ACTION" in
         done
         echo "FREE_BYTES=$(df -PB1 / | awk 'NR==2 {print $4}')"
         echo "DISPLAY_MANAGER=$(readlink -f /etc/systemd/system/display-manager.service 2>/dev/null || echo unknown)"
-        echo "ENABLED_DMS=$(for dm in "${ALL_DMS[@]}"; do st=$(systemctl is-enabled "$dm" 2>/dev/null || true); [ "$st" = "enabled" ] && printf '%s ' "$dm"; done)"
+        echo "ENABLED_DMS=$(enabled_dm_units)"
         exit 0
         ;;
 

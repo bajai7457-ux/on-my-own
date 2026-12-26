@@ -73,7 +73,7 @@ def run_and_wait_in_terminal(script_body):
 class SwitchDesktopWindow(Gtk.Window):
     def __init__(self):
         super().__init__(title="Switch Desktop — On Your Own")
-        self.set_default_size(700, 560)
+        self.set_default_size(720, 700)
         self.set_border_width(14)
 
         root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)

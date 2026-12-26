@@ -1,0 +1,478 @@
+name: Verify On Your Own v1.6.3 (XFCE + Cinnamon LightDM Login & Polish)
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        required: false
+        default: "v1.6.0"
+
+permissions:
+  contents: read
+
+jobs:
+  verify-xfce-cinnamon-v163:
+    runs-on: ubuntu-latest
+    timeout-minutes: 55
+
+    steps:
+      - name: Free disk space & verify KVM
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          if [ -e /dev/kvm ]; then
+            echo "KVM=available" >> "$GITHUB_ENV"
+            sudo chmod 666 /dev/kvm
+          else
+            echo "KVM=unavailable" >> "$GITHUB_ENV"
+          fi
+
+      - name: Install QEMU, OVMF & ImageMagick
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq qemu-system-x86 ovmf imagemagick
+
+      - name: Download & verify base ISO
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ inputs.release_tag || 'v1.6.0' }}
+        run: |
+          mkdir -p /tmp/v163/dl /tmp/v163/out /tmp/v163/assets
+          gh release download "$TAG" -R "${{ github.repository }}" -D /tmp/v163/dl --pattern "*.iso.*"
+          SHA_FILE=$(ls /tmp/v163/dl/*.iso.sha256 | head -n1)
+          ISO_NAME=$(awk '{print $2}' "$SHA_FILE")
+          echo "ISO_NAME=$ISO_NAME" >> "$GITHUB_ENV"
+          cat /tmp/v163/dl/${ISO_NAME}.part-* > "/tmp/v163/${ISO_NAME}"
+          (cd /tmp/v163 && cp "$SHA_FILE" . && sha256sum -c "$(basename "$SHA_FILE")")
+          rm -rf /tmp/v163/dl
+
+      - name: Prepare guest scripts & empty 40 GiB disk
+        run: |
+          cat <<'EOF' > /tmp/v163/assets/run_live.sh
+          #!/usr/bin/env bash
+          set -uo pipefail
+          log() { sudo sh -c "printf '\n%s\n' '$1' > /dev/ttyS0"; }
+          export QT_AUTO_SCREEN_SCALE_FACTOR=1
+          xhost +si:localuser:root >/dev/null 2>&1 || true
+          sudo mv /etc/fstab /etc/fstab.orig.calamares 2>/dev/null || true
+          sudo -E env DISPLAY="${DISPLAY:-:0}" WAYLAND_DISPLAY="${WAYLAND_DISPLAY:-wayland-1}" XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/1000}" \
+            calamares >/tmp/cal_full.log 2>&1 &
+          sleep 7
+          log "ACT|cal_drive"
+          sleep 50
+          for i in $(seq 1 95); do
+            if ! pgrep -x calamares >/dev/null 2>&1; then break; fi
+            if grep -qiE "Installation finished|All done|finished.*Successfully" /tmp/cal_full.log 2>/dev/null; then
+              sleep 8; break
+            fi
+            sleep 10
+          done
+          pkill -9 calamares 2>/dev/null || true
+          sleep 2
+          log "READY_B1"
+          sleep 2
+          sudo poweroff
+          EOF
+
+          cat <<'EOF' > /tmp/v163/assets/oyo-de-probe.sh
+          #!/usr/bin/env bash
+          FLAG="/var/tmp/oyo_probe_de.flag"
+          [ -f "$FLAG" ] || exit 0
+          DE="$(cat "$FLAG")"
+          rm -f "$FLAG"
+          LOG="/var/tmp/oyo_probe_${DE}.log"
+          sleep 5
+          {
+            echo "===DE_SESSION_PROBE_${DE} $(date -Is)==="
+            echo "USER=$(id -un)"
+            echo "XDG_CURRENT_DESKTOP=${XDG_CURRENT_DESKTOP:-UNSET}"
+            echo "DESKTOP_SESSION=${DESKTOP_SESSION:-UNSET}"
+            echo "XDG_SESSION_TYPE=${XDG_SESSION_TYPE:-UNSET}"
+            echo "DISPLAY=${DISPLAY:-UNSET}"
+            echo "GTK3_SETTINGS:"
+            cat "$HOME/.config/gtk-3.0/settings.ini" 2>/dev/null || echo MISSING
+            echo "PERSONAL_FILE:"
+            cat "$HOME/Documents/keep-me.txt" 2>/dev/null || echo MISSING
+            echo "RUNNING_SHELLS:"
+            pgrep -a 'xfce4-session|xfwm4|cinnamon|muffin|cosmic-comp|cosmic-panel' || true
+          } > "$LOG" 2>&1
+
+          case "$DE" in
+            xfce)
+              nohup xfce4-terminal >/dev/null 2>&1 &
+              sleep 1
+              nohup xfce4-settings-manager >/dev/null 2>&1 &
+              ;;
+            cinnamon)
+              nohup gnome-terminal >/dev/null 2>&1 &
+              sleep 1
+              nohup cinnamon-settings >/dev/null 2>&1 &
+              ;;
+            cosmic)
+              nohup cosmic-term >/dev/null 2>&1 &
+              sleep 1
+              nohup cosmic-settings >/dev/null 2>&1 &
+              sleep 1
+              nohup /usr/local/bin/oyo-switch-desktop >/dev/null 2>&1 &
+              ;;
+          esac
+          sleep 6
+          {
+            echo "OPENED_APPS_${DE}:"
+            pgrep -a 'xfce4-terminal|xfce4-settings-manager|gnome-terminal|cinnamon-settings|cosmic-term|cosmic-settings|oyo-switch-desktop' || true
+          } >> "$LOG" 2>&1
+          EOF
+
+          cat <<'EOF' > /tmp/v163/assets/b1_upgrade_install_xfce.sh
+          #!/usr/bin/env bash
+          set -uo pipefail
+          PASS="installpass"
+          SUDO() { echo "$PASS" | sudo -S -p '' "$@"; }
+          log() { SUDO sh -c "printf '\n%s\n' '$1' > /dev/ttyS0"; }
+
+          mkdir -p "$HOME/Documents" "$HOME/.config/autostart" "$HOME/.local/bin"
+          echo "PERSONAL_FILE_OK_163" > "$HOME/Documents/keep-me.txt"
+          cp /mnt/oyo-de-probe.sh "$HOME/.local/bin/oyo-de-probe.sh"
+          chmod 0755 "$HOME/.local/bin/oyo-de-probe.sh"
+          cat <<'DEOF' > "$HOME/.config/autostart/oyo-de-probe.desktop"
+          [Desktop Entry]
+          Type=Application
+          Name=OYO DE Probe
+          Exec=/home/oyo/.local/bin/oyo-de-probe.sh
+          X-GNOME-Autostart-enabled=true
+          DEOF
+
+          SUDO sh -c 'apt-get update && DEBIAN_FRONTEND=noninteractive apt-get upgrade -y' >/tmp/apt_up.log 2>&1
+          RC_APT=$?
+          SUDO sh -c "{
+            echo '===APT_UPGRADE_163==='
+            echo \"RC_APT=$RC_APT\"
+            dpkg-query -W -f='\${Package} \${Version}\n' on-your-own-scripts on-your-own-settings on-your-own-branding on-your-own-meta 2>&1 || true
+            /usr/local/bin/oyo-manage-desktop status 2>&1 || true
+          } > /dev/ttyS0"
+
+          SUDO /usr/local/bin/oyo-manage-desktop install xfce >/tmp/de_inst_xfce.log 2>&1
+          RC_XFCE=$?
+          echo "xfce" > /var/tmp/oyo_probe_de.flag
+          chmod 0666 /var/tmp/oyo_probe_de.flag 2>/dev/null || true
+          SUDO sh -c "{
+            echo '===INSTALL_XFCE_163==='
+            echo \"RC_XFCE=$RC_XFCE\"
+            /usr/local/bin/oyo-manage-desktop status 2>&1 || true
+            cat /etc/lightdm/lightdm.conf.d/50-oyo-session.conf 2>&1 || true
+            cat /etc/lightdm/lightdm-gtk-greeter.conf.d/50-oyo.conf 2>&1 || true
+          } > /dev/ttyS0"
+          log "READY_B2_XFCE"
+          sleep 2
+          SUDO poweroff
+          EOF
+
+          cat <<'EOF' > /tmp/v163/assets/b2_check_xfce_install_cinnamon.sh
+          #!/usr/bin/env bash
+          set -uo pipefail
+          PASS="installpass"
+          SUDO() { echo "$PASS" | sudo -S -p '' "$@"; }
+          log() { SUDO sh -c "printf '\n%s\n' '$1' > /dev/ttyS0"; }
+
+          SUDO sh -c "{
+            echo '===XFCE_PROBE_LOG_163==='
+            cat /var/tmp/oyo_probe_xfce.log 2>&1 || echo NO_XFCE_PROBE
+            echo '===ACTIVE_DM_IN_XFCE==='
+            systemctl is-active lightdm.service cosmic-greeter.service gdm3.service sddm.service 2>&1 || true
+          } > /dev/ttyS0"
+
+          SUDO /usr/local/bin/oyo-manage-desktop install cinnamon >/tmp/de_inst_cin.log 2>&1
+          RC_CIN=$?
+          echo "cinnamon" > /var/tmp/oyo_probe_de.flag
+          chmod 0666 /var/tmp/oyo_probe_de.flag 2>/dev/null || true
+          SUDO sh -c "{
+            echo '===INSTALL_CINNAMON_163==='
+            echo \"RC_CIN=$RC_CIN\"
+            /usr/local/bin/oyo-manage-desktop status 2>&1 || true
+            cat /etc/lightdm/lightdm.conf.d/50-oyo-session.conf 2>&1 || true
+            cat /etc/lightdm/slick-greeter.conf 2>&1 || true
+          } > /dev/ttyS0"
+          log "READY_C2_CINNAMON"
+          sleep 2
+          SUDO poweroff
+          EOF
+
+          cat <<'EOF' > /tmp/v163/assets/c2_check_cinnamon_return_cosmic.sh
+          #!/usr/bin/env bash
+          set -uo pipefail
+          PASS="installpass"
+          SUDO() { echo "$PASS" | sudo -S -p '' "$@"; }
+          log() { SUDO sh -c "printf '\n%s\n' '$1' > /dev/ttyS0"; }
+
+          SUDO sh -c "{
+            echo '===CINNAMON_PROBE_LOG_163==='
+            cat /var/tmp/oyo_probe_cinnamon.log 2>&1 || echo NO_CINNAMON_PROBE
+            echo '===ACTIVE_DM_IN_CINNAMON==='
+            systemctl is-active lightdm.service cosmic-greeter.service gdm3.service sddm.service 2>&1 || true
+          } > /dev/ttyS0"
+
+          SUDO /usr/local/bin/oyo-manage-desktop switch cosmic >/tmp/sw_cosmic.log 2>&1
+          RC_SW=$?
+          echo "cosmic" > /var/tmp/oyo_probe_de.flag
+          chmod 0666 /var/tmp/oyo_probe_de.flag 2>/dev/null || true
+          SUDO sh -c "{
+            echo '===SWITCH_COSMIC_163==='
+            echo \"RC_SW=$RC_SW\"
+            /usr/local/bin/oyo-manage-desktop status 2>&1 || true
+            cat /home/oyo/Documents/keep-me.txt 2>&1 || true
+          } > /dev/ttyS0"
+          log "READY_D2_COSMIC"
+          sleep 2
+          SUDO poweroff
+          EOF
+
+          chmod 0755 /tmp/v163/assets/*.sh
+          truncate -s 16M /tmp/v163/assets.img
+          mkfs.ext4 -q -F -L oyov163 /tmp/v163/assets.img
+          mkdir -p /tmp/v163/mnt
+          sudo mount -o loop /tmp/v163/assets.img /tmp/v163/mnt
+          sudo cp /tmp/v163/assets/*.sh /tmp/v163/mnt/
+          sudo chmod 0755 /tmp/v163/mnt/*.sh
+          sudo umount /tmp/v163/mnt
+          qemu-img create -f qcow2 /tmp/v163/install-target.qcow2 40G
+
+      - name: Write QMP helper
+        run: |
+          cat <<'PYEOF' > /tmp/v163/qctl.py
+          import json, socket, sys, time
+          MON, QMP = "/tmp/v163/mon.sock", "/tmp/v163/qmp.sock"
+          KEYMAP = {
+              " ": "spc", "\n": "ret", "-": "minus", "_": "shift-minus",
+              ".": "dot", "/": "slash", ":": "shift-semicolon", ";": "semicolon",
+              "=": "equal", ">": "shift-dot", "<": "shift-comma", "'": "apostrophe",
+              '"': "shift-apostrophe", ",": "comma", "\\": "backslash",
+              "|": "shift-backslash", "&": "shift-7", "$": "shift-4",
+              "~": "shift-grave_accent", "+": "shift-equal", "(": "shift-9",
+              ")": "shift-0", "[": "bracket_left", "]": "bracket_right",
+              "{": "shift-bracket_left", "}": "shift-bracket_right",
+              "!": "shift-1", "@": "shift-2", "#": "shift-3", "%": "shift-5",
+              "^": "shift-6", "*": "shift-8", "?": "shift-slash", "`": "grave_accent",
+          }
+          def mon_cmd(line, wait=0.12):
+              for _ in range(8):
+                  try:
+                      s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                      s.settimeout(10); s.connect(MON)
+                      try: s.recv(4096)
+                      except Exception: pass
+                      s.sendall((line + "\n").encode()); time.sleep(wait)
+                      try: s.recv(4096)
+                      except Exception: pass
+                      s.close(); return
+                  except Exception as e:
+                      last = e; time.sleep(0.4)
+              raise last
+          def qmp_send(ev):
+              s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+              s.settimeout(10); s.connect(QMP); f = s.makefile("rwb")
+              f.readline(); f.write(b'{"execute":"qmp_capabilities"}\n'); f.flush(); f.readline()
+              f.write((json.dumps({"execute":"input-send-event","arguments":{"events":ev}})+"\n").encode())
+              f.flush(); f.readline(); f.close(); s.close()
+          def qmp_click(x, y, button="left", w=1920, h=1080):
+              ax = int(round(x * 32767 / (w - 1))); ay = int(round(y * 32767 / (h - 1)))
+              qmp_send([{"type":"abs","data":{"axis":"x","value":ax}},{"type":"abs","data":{"axis":"y","value":ay}}])
+              time.sleep(0.15)
+              qmp_send([{"type":"btn","data":{"down":True,"button":button}}])
+              time.sleep(0.08)
+              qmp_send([{"type":"btn","data":{"down":False,"button":button}}])
+              time.sleep(0.15)
+          def type_str(text, delay=0.03):
+              for ch in text:
+                  if ch in KEYMAP: k = KEYMAP[ch]
+                  elif ch.isupper(): k = "shift-" + ch.lower()
+                  else: k = ch
+                  mon_cmd(f"sendkey {k}", wait=delay)
+          def ppm_info(path):
+              with open(path, "rb") as f: raw = f.read()
+              pos = 0; header = []
+              while len(header) < 3:
+                  nl = raw.index(b"\n", pos); tok = raw[pos:nl].strip(); pos = nl + 1
+                  if not tok.startswith(b"#"): header.append(tok)
+              w, h = map(int, header[1].split()); data = raw[pos:]
+              def px(x, y):
+                  i = (y * w + x) * 3; return (data[i], data[i+1], data[i+2])
+              uniq = set(); non_bg = 0; total = 0
+              for yy in range(40, h - 40, 80):
+                  for xx in range(40, w - 40, 120):
+                      p = px(xx, yy); uniq.add((p[0]//12, p[1]//12, p[2]//12)); total += 1
+                      if abs(p[0]-36)+abs(p[1]-36)+abs(p[2]-36) > 25: non_bg += 1
+              return w, h, len(uniq), (non_bg / max(1, total))
+          mode = sys.argv[1]
+          if mode == "dump": mon_cmd(f"screendump {sys.argv[2]}", wait=0.7)
+          elif mode == "key": mon_cmd(f"sendkey {sys.argv[2]}", wait=0.25)
+          elif mode == "click": qmp_click(int(sys.argv[2]), int(sys.argv[3]))
+          elif mode == "type":
+              delay = float(sys.argv[4]) if len(sys.argv) > 4 else 0.03
+              type_str(sys.argv[2], delay=delay)
+              if len(sys.argv) > 3 and sys.argv[3] == "ret": mon_cmd("sendkey ret", wait=0.25)
+          elif mode == "wait_greeter":
+              tmp = "/tmp/v163/probe.ppm"
+              for s in range(int(sys.argv[2])):
+                  mon_cmd(f"screendump {tmp}", wait=0.4)
+                  try:
+                      w, h, uniq, non_bg = ppm_info(tmp)
+                      if w >= 1024 and uniq >= 6 and non_bg > 0.25:
+                          print(f"GREETER_OK s={s} w={w} h={h} uniq={uniq}", flush=True); sys.exit(0)
+                  except Exception: pass
+                  time.sleep(2.0)
+              sys.exit(1)
+          elif mode == "quit": mon_cmd("quit", wait=0.4)
+          PYEOF
+
+      - name: Run Calamares -> APT 1.6.3-1 -> XFCE login -> Cinnamon login -> COSMIC Switch Desktop UI
+        run: |
+          ISO="/tmp/v163/${ISO_NAME}"
+          OUT="/tmp/v163/out"
+          CTL="python3 /tmp/v163/qctl.py"
+          KVM_FLAG=""
+          [ "${KVM}" = "available" ] && KVM_FLAG="-enable-kvm -cpu host"
+          OVMF_ARGS="-bios /usr/share/ovmf/OVMF.fd"
+          if [ -f /usr/share/OVMF/OVMF_CODE_4M.fd ] && [ -f /usr/share/OVMF/OVMF_VARS_4M.fd ]; then
+            cp /usr/share/OVMF/OVMF_VARS_4M.fd /tmp/v163/vars_fresh.fd
+            OVMF_ARGS="-drive if=pflash,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.fd -drive if=pflash,format=raw,file=/tmp/v163/vars_fresh.fd"
+          fi
+
+          run_installed_vm() {
+            local sfile="$1"
+            rm -f /tmp/v163/mon.sock /tmp/v163/qmp.sock
+            qemu-system-x86_64 $KVM_FLAG -m 6144 -smp 4 \
+              -device virtio-vga,xres=1920,yres=1080 \
+              -netdev user,id=net0 -device virtio-net-pci,netdev=net0 \
+              $OVMF_ARGS \
+              -drive file=/tmp/v163/install-target.qcow2,format=qcow2,if=virtio \
+              -drive file=/tmp/v163/assets.img,format=raw,if=virtio,readonly=on \
+              -audiodev none,id=snd0 -device ich9-intel-hda -device hda-duplex,audiodev=snd0 \
+              -usb -device usb-tablet -display none \
+              -serial file:"$sfile" \
+              -monitor unix:/tmp/v163/mon.sock,server,nowait \
+              -qmp unix:/tmp/v163/qmp.sock,server,nowait -no-reboot &
+            VM_PID=$!
+            for i in $(seq 1 25); do [ -S /tmp/v163/mon.sock ] && [ -S /tmp/v163/qmp.sock ] && break; sleep 1; done
+          }
+
+          wait_or_kill() {
+            local max_s="$1" label="$2"
+            for tick in $(seq 1 "$max_s"); do
+              kill -0 "$VM_PID" 2>/dev/null || break
+              sleep 1
+            done
+            if kill -0 "$VM_PID" 2>/dev/null; then
+              $CTL dump "$OUT/${label}_timeout.ppm" 2>/dev/null || true
+              $CTL quit 2>/dev/null || true; sleep 2; kill -9 "$VM_PID" 2>/dev/null || true
+            fi
+            wait "$VM_PID" 2>/dev/null || true
+          }
+
+          # Session A: Calamares install
+          SERIAL_A="$OUT/serial_A_live.log"; : > "$SERIAL_A"
+          rm -f /tmp/v163/mon.sock /tmp/v163/qmp.sock
+          qemu-system-x86_64 $KVM_FLAG -m 8192 -smp 4 \
+            -device virtio-vga,xres=1920,yres=1080 \
+            -netdev user,id=net0 -device virtio-net-pci,netdev=net0 \
+            -bios /usr/share/ovmf/OVMF.fd \
+            -cdrom "$ISO" -boot d \
+            -drive file=/tmp/v163/assets.img,format=raw,if=virtio,readonly=on \
+            -drive file=/tmp/v163/install-target.qcow2,format=qcow2,if=virtio \
+            -audiodev none,id=snd0 -device ich9-intel-hda -device hda-duplex,audiodev=snd0 \
+            -usb -device usb-tablet -display none \
+            -serial file:"$SERIAL_A" \
+            -monitor unix:/tmp/v163/mon.sock,server,nowait \
+            -qmp unix:/tmp/v163/qmp.sock,server,nowait -no-reboot &
+          VM_PID=$!
+          for i in $(seq 1 25); do [ -S /tmp/v163/mon.sock ] && [ -S /tmp/v163/qmp.sock ] && break; sleep 1; done
+          sleep 45; $CTL wait_greeter 90 || true; sleep 5
+          $CTL type "live" ret 0.12; sleep 18
+          $CTL key alt-f4; sleep 2
+          $CTL key meta_l-t; sleep 3
+          $CTL type 'sudo mount -o ro /dev/vda /mnt && /mnt/run_live.sh' ret 0.025
+          SEEN=""
+          for tick in $(seq 1 1150); do
+            if grep -q "ACT|cal_drive" "$SERIAL_A" 2>/dev/null && ! echo "$SEEN" | grep -q ":cal:"; then
+              SEEN="${SEEN}:cal:"
+              $CTL key alt-n; sleep 3; $CTL key alt-n; sleep 3; $CTL key alt-n; sleep 4
+              $CTL click 655 268; sleep 0.6; $CTL click 703 300; sleep 0.6; $CTL click 900 300; sleep 1.0
+              $CTL key alt-n; sleep 3
+              $CTL type 'oyo'; $CTL key tab; $CTL type 'oyo'; $CTL key tab
+              $CTL type 'oyo-installed'; $CTL key tab; $CTL type 'installpass'; $CTL key tab
+              $CTL type 'installpass'; sleep 1; $CTL key alt-n; sleep 3
+              $CTL click 1375 900; sleep 2.0; $CTL key alt-i; sleep 1.5
+              $CTL click 1090 560; sleep 2.0; $CTL click 1020 560; sleep 2.0
+            fi
+            kill -0 "$VM_PID" 2>/dev/null || break
+            sleep 1
+          done
+          wait_or_kill 10 "A"
+
+          # Session B1: APT upgrade 1.6.3-1 + install XFCE
+          SERIAL_B1="$OUT/serial_B1_apt_xfce.log"; : > "$SERIAL_B1"
+          if grep -q "READY_B1" "$SERIAL_A" 2>/dev/null; then
+            run_installed_vm "$SERIAL_B1"
+            sleep 35; $CTL wait_greeter 90 || true; sleep 5
+            $CTL type 'installpass' ret 0.12; sleep 18
+            $CTL key alt-f4; sleep 2
+            $CTL key meta_l-t; sleep 3
+            $CTL type 'echo installpass | sudo -S mount -o ro /dev/vdb /mnt && /mnt/b1_upgrade_install_xfce.sh' ret 0.025
+            wait_or_kill 720 "B1"
+          fi
+
+          # Session B2: LightDM GTK greeter (user list + Aqua wallpaper) -> log in to XFCE -> probe + shot -> install Cinnamon
+          SERIAL_B2="$OUT/serial_B2_xfce_login.log"; : > "$SERIAL_B2"
+          if grep -q "READY_B2_XFCE" "$SERIAL_B1" 2>/dev/null; then
+            run_installed_vm "$SERIAL_B2"
+            sleep 35; $CTL wait_greeter 90 || true; sleep 8
+            $CTL dump "$OUT/v163_xfce_lightdm_greeter.ppm"
+            # greeter-hide-users=false -> user 'oyo' is selected, password box focused!
+            $CTL type 'installpass' ret 0.10
+            sleep 26
+            $CTL dump "$OUT/v163_xfce_desktop_apps.ppm"
+            $CTL key ctrl-alt-f3; sleep 2.5
+            $CTL type 'oyo' ret 0.05; sleep 1.5
+            $CTL type 'installpass' ret 0.05; sleep 2.5
+            $CTL type 'echo installpass | sudo -S mount -o ro /dev/vdb /mnt && /mnt/b2_check_xfce_install_cinnamon.sh' ret 0.025
+            wait_or_kill 720 "B2"
+          fi
+
+          # Session C2: LightDM slick-greeter (user list + Aqua wallpaper) -> log in to Cinnamon -> probe + shot -> switch COSMIC
+          SERIAL_C2="$OUT/serial_C2_cinnamon_login.log"; : > "$SERIAL_C2"
+          if grep -q "READY_C2_CINNAMON" "$SERIAL_B2" 2>/dev/null; then
+            run_installed_vm "$SERIAL_C2"
+            sleep 35; $CTL wait_greeter 90 || true; sleep 8
+            $CTL dump "$OUT/v163_cinnamon_slick_greeter.ppm"
+            # slick-greeter with greeter-hide-users=false -> user 'oyo' is selected, password box focused!
+            $CTL type 'installpass' ret 0.10
+            sleep 28
+            $CTL dump "$OUT/v163_cinnamon_desktop_apps.ppm"
+            $CTL key ctrl-alt-f3; sleep 2.5
+            $CTL type 'oyo' ret 0.05; sleep 1.5
+            $CTL type 'installpass' ret 0.05; sleep 2.5
+            $CTL type 'echo installpass | sudo -S mount -o ro /dev/vdb /mnt && /mnt/c2_check_cinnamon_return_cosmic.sh' ret 0.025
+            wait_or_kill 300 "C2"
+          fi
+
+          # Session D2: Return to COSMIC -> capture resized 720x700 Switch Desktop GUI showing all 5 desktops
+          SERIAL_D2="$OUT/serial_D2_cosmic.log"; : > "$SERIAL_D2"
+          if grep -q "READY_D2_COSMIC" "$SERIAL_C2" 2>/dev/null; then
+            run_installed_vm "$SERIAL_D2"
+            sleep 35; $CTL wait_greeter 90 || true; sleep 6
+            $CTL type 'installpass' ret 0.10
+            sleep 28
+            $CTL dump "$OUT/v163_cosmic_switch_desktop_720x700.ppm"
+            $CTL quit || true; wait "$VM_PID" 2>/dev/null || true
+          fi
+
+          for f in "$OUT"/*.ppm; do [ -f "$f" ] && convert "$f" "${f%.ppm}.png" && rm -f "$f"; done
+          echo "=== SERIAL B1 ==="; cat "$SERIAL_B1" || true
+          echo "=== SERIAL B2 ==="; cat "$SERIAL_B2" || true
+          echo "=== SERIAL C2 ==="; cat "$SERIAL_C2" || true
+
+      - name: Upload v1.6.3 XFCE/Cinnamon screenshots & logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: oyo-v163-xfce-cinnamon
+          path: /tmp/v163/out/
+          retention-days: 30
