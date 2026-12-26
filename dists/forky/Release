@@ -1,32 +1,32 @@
 Architectures: amd64 all
 Codename: forky
 Components: main
-Date: Sat, 26 Dec 2026 09:59:13 +0000
+Date: Sat, 26 Dec 2026 10:43:10 +0000
 Description: Signed APT repository for On Your Own Linux scripts, settings, and branding
 Label: On Your Own Official Repository
 Origin: On Your Own
 Suite: forky
 MD5Sum:
- a032b28b45c46d4fc0204631669b0325              257 Release
- c1c030c5029eeecf2186f23d8cb84d7c            11487 main/binary-all/Packages
- 27b89d92dc60908343ab884e699d5100             2643 main/binary-all/Packages.gz
- c1c030c5029eeecf2186f23d8cb84d7c            11487 main/binary-amd64/Packages
- 27b89d92dc60908343ab884e699d5100             2643 main/binary-amd64/Packages.gz
+ a4ac8aa59a00d0a4d6a69bb2b9c6f30c              257 Release
+ 0cf981a8fb78e80d88c33ccbf24d7b3e            15322 main/binary-all/Packages
+ 54cdb7deca97cbf2e2af83abc8068dfd             3186 main/binary-all/Packages.gz
+ 0cf981a8fb78e80d88c33ccbf24d7b3e            15322 main/binary-amd64/Packages
+ 54cdb7deca97cbf2e2af83abc8068dfd             3186 main/binary-amd64/Packages.gz
 SHA1:
- 2b01d0577a03d89216e02569a0c5395f2e6af969              257 Release
- b6972e55155bef3043c97c25eb7497e08949d614            11487 main/binary-all/Packages
- e60f29fb6239e886f3b46068aaf95b78d2d278d1             2643 main/binary-all/Packages.gz
- b6972e55155bef3043c97c25eb7497e08949d614            11487 main/binary-amd64/Packages
- e60f29fb6239e886f3b46068aaf95b78d2d278d1             2643 main/binary-amd64/Packages.gz
+ de97391e438c84a43d5dfc1ca9f69ae3eba294c3              257 Release
+ 5a8e519c9e70c8c9e118e924e2a7b4688c5fe79c            15322 main/binary-all/Packages
+ a2d7d303c830a2909e782a2985f712710cacaa9e             3186 main/binary-all/Packages.gz
+ 5a8e519c9e70c8c9e118e924e2a7b4688c5fe79c            15322 main/binary-amd64/Packages
+ a2d7d303c830a2909e782a2985f712710cacaa9e             3186 main/binary-amd64/Packages.gz
 SHA256:
- 7066a1e91755483baa331359eb7c5afa53a180bac5585892c26d701ecdb62d7b              257 Release
- b1f331d6f5f19947553e3304f1b1804c16eb842f61654dc036bc04479220b963            11487 main/binary-all/Packages
- fee0ef409c3b6a9d30d4c4f9ede5bf82ea61ea60a535dc0aabd00d78ddcfa49a             2643 main/binary-all/Packages.gz
- b1f331d6f5f19947553e3304f1b1804c16eb842f61654dc036bc04479220b963            11487 main/binary-amd64/Packages
- fee0ef409c3b6a9d30d4c4f9ede5bf82ea61ea60a535dc0aabd00d78ddcfa49a             2643 main/binary-amd64/Packages.gz
+ 92c6e80b19a4760a8aaf5b79bfff0c3b8bf501fa89afb3777ddf41bad8c67c9a              257 Release
+ b33967c5ae4799a137535326980c75e8214f8d1d53a016b19a9f2a2cf08fe5b7            15322 main/binary-all/Packages
+ bcbc3e8931cd52478aec591505dc807dbd6b4db0ac9e688e812d1a5760d2a24c             3186 main/binary-all/Packages.gz
+ b33967c5ae4799a137535326980c75e8214f8d1d53a016b19a9f2a2cf08fe5b7            15322 main/binary-amd64/Packages
+ bcbc3e8931cd52478aec591505dc807dbd6b4db0ac9e688e812d1a5760d2a24c             3186 main/binary-amd64/Packages.gz
 SHA512:
- 6a9028e1e68e07e4e315efb09088b6d966ea895cc456538297444a7efdbec85afab1eff544f2c435fb8863c372b4b93a555b7806eecbdb4b26c25c6504c1c17b              257 Release
- 07fb723932b5c8e757c3c57ae816ba8cdc38c9a5895059bc93818d66304c37777a4cd4ab96a05f94084071c20b4816dddcc8ec1a730dca629cbba93c78773f10            11487 main/binary-all/Packages
- abd90b31fd99f20dcae21fe1206a54981e43c197e329a5a74e2f35577db84c9b2a674865b35ef47f57db4ede2404bf42900c0094f2c8edb067c95b23d7f95239             2643 main/binary-all/Packages.gz
- 07fb723932b5c8e757c3c57ae816ba8cdc38c9a5895059bc93818d66304c37777a4cd4ab96a05f94084071c20b4816dddcc8ec1a730dca629cbba93c78773f10            11487 main/binary-amd64/Packages
- abd90b31fd99f20dcae21fe1206a54981e43c197e329a5a74e2f35577db84c9b2a674865b35ef47f57db4ede2404bf42900c0094f2c8edb067c95b23d7f95239             2643 main/binary-amd64/Packages.gz
+ cd6bf55312450f7bda968be5a7e37c1249662d513c37fa249b1ab33bd323cf81ff5b082625e6bf1b35ed7e7e7ddb857f75eee1cd164946789705ea5a71e63720              257 Release
+ 47e12147d867c05ee54621e7f0ec620d3734cdb3a6e2d86ae1fd35d7e799a4b5456568c13021b1b7cfe4a14a96709f417713ca07517aaf78ba0a179d3605904b            15322 main/binary-all/Packages
+ 304ad0d151769db671c9aa412f7408fd15b83b06275fa356fd6a3fd7227804467c785d7cec69c522d7f452ae2a03485b4f924e0d06e4a2c05142028af5f284c1             3186 main/binary-all/Packages.gz
+ 47e12147d867c05ee54621e7f0ec620d3734cdb3a6e2d86ae1fd35d7e799a4b5456568c13021b1b7cfe4a14a96709f417713ca07517aaf78ba0a179d3605904b            15322 main/binary-amd64/Packages
+ 304ad0d151769db671c9aa412f7408fd15b83b06275fa356fd6a3fd7227804467c785d7cec69c522d7f452ae2a03485b4f924e0d06e4a2c05142028af5f284c1             3186 main/binary-amd64/Packages.gz
