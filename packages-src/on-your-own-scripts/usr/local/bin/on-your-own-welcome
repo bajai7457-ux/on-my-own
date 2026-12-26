@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# On Your Own 1.5.1 — Welcome App (GTK 3)
+# On Your Own — Welcome App (GTK 3)
 import json
 import os
 import shutil
@@ -238,7 +238,15 @@ class WelcomeWindow(Gtk.Window):
             header.pack_start(Gtk.Image.new_from_pixbuf(pixbuf), False, False, 0)
 
         titles = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
-        t_lbl = Gtk.Label(label="Welcome to On Your Own 1.5.1", xalign=0)
+        oyo_ver = "1.6.0"
+        if os.path.isfile("/usr/share/on-your-own/version"):
+            try:
+                v = open("/usr/share/on-your-own/version", encoding="utf-8").read().strip()
+                if v:
+                    oyo_ver = v
+            except Exception:
+                pass
+        t_lbl = Gtk.Label(label=f"Welcome to On Your Own {oyo_ver}", xalign=0)
         t_lbl.get_style_context().add_class("title-label")
         s_lbl = Gtk.Label(
             label="Debian Testing (forky)  •  COSMIC Desktop  •  Gaming Ready (Steam, Proton, GameMode, MangoHud)",
@@ -258,13 +266,14 @@ class WelcomeWindow(Gtk.Window):
 
         quick_items = [
             ("Gaming Check", ["__gaming_check__"]),
-            ("Timeshift (Snapshots)", ["timeshift-launcher"]),
-            ("Déjà Dup (Backups)", ["deja-dup"]),
-            ("Firewall (GUFW)", ["gufw"]),
-            ("Desktop Settings", ["cosmic-settings"]),
+            ("Windows Apps", ["oyo-windows-apps", "gui"]),
+            ("Timeshift", ["timeshift-launcher"]),
+            ("Déjà Dup", ["deja-dup"]),
+            ("Firewall", ["gufw"]),
+            ("Settings", ["cosmic-settings"]),
         ]
         if os.path.exists("/usr/bin/calamares-install-debian") and os.path.exists("/run/live/medium"):
-            quick_items.insert(0, ("Install On Your Own", ["calamares-install-debian"]))
+            quick_items.insert(0, ("Install OS", ["calamares-install-debian"]))
 
         for label, cmd in quick_items:
             if cmd == ["__gaming_check__"]:

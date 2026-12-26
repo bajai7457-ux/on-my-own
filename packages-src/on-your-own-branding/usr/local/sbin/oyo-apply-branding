@@ -1,0 +1,41 @@
+#!/bin/sh
+set -e
+
+VER="1.6.0"
+if [ -f /usr/share/on-your-own/version ]; then
+    READ_VER="$(head -n 1 /usr/share/on-your-own/version | tr -d '[:space:]')"
+    [ -n "$READ_VER" ] && VER="$READ_VER"
+fi
+
+cat <<EOF > /etc/os-release
+PRETTY_NAME="On Your Own ${VER} (Debian Testing)"
+NAME="On Your Own"
+VERSION_ID="${VER}"
+VERSION="${VER} (forky)"
+VERSION_CODENAME=forky
+ID=onyourown
+ID_LIKE=debian
+HOME_URL="https://github.com/bajai7457-ux/on-my-own"
+SUPPORT_URL="https://github.com/bajai7457-ux/on-my-own/issues"
+BUG_REPORT_URL="https://github.com/bajai7457-ux/on-my-own/issues"
+LOGO=on-your-own
+EOF
+
+mkdir -p /usr/lib
+cp /etc/os-release /usr/lib/os-release
+
+cat <<EOF > /etc/issue
+On Your Own ${VER} (forky) \n \l
+
+EOF
+
+cat <<EOF > /etc/issue.net
+On Your Own ${VER} (forky)
+EOF
+
+cat <<EOF > /etc/lsb-release
+DISTRIB_ID=OnYourOwn
+DISTRIB_RELEASE=${VER}
+DISTRIB_CODENAME=forky
+DISTRIB_DESCRIPTION="On Your Own ${VER} (Debian Testing)"
+EOF

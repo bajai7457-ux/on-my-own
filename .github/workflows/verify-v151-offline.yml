@@ -84,7 +84,7 @@ jobs:
               log "CAL_EXITED_AT_$i"
               break
             fi
-            if grep -qE "calamares-sources-final|umount.*\( 39 / 39 \)|All done|Starting ViewStep \"finished\"" /tmp/cal_full.log 2>/dev/null; then
+            if grep -qE "Starting job.*calamares-sources-final|Starting job \"umount\"|Starting ViewStep \"finished\"" /tmp/cal_full.log 2>/dev/null; then
               log "CAL_LOG_DONE_AT_$i"
               sleep 12
               break
@@ -418,7 +418,7 @@ jobs:
               log "CAL_EXITED_AT_$i"
               break
             fi
-            if grep -qE "calamares-sources-final|umount.*\( 39 / 39 \)|All done|Starting ViewStep \"finished\"" /tmp/cal_full.log 2>/dev/null; then
+            if grep -qE "Starting job.*calamares-sources-final|Starting job \"umount\"|Starting ViewStep \"finished\"" /tmp/cal_full.log 2>/dev/null; then
               log "CAL_LOG_DONE_AT_$i"
               sleep 12
               break

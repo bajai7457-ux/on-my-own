@@ -1,0 +1,947 @@
+#!/usr/bin/env python3
+"""On Your Own — Windows Program Integration & Uninstaller for Proton (umu-launcher).
+
+Features:
+- Snapshots and scans a Proton/umu WINEPREFIX ($WINEPREFIX/pfx/drive_c) after an installer finishes.
+- Parses Windows Shell Link (.lnk) files and registry Uninstall keys (system.reg / user.reg).
+- Extracts real icons directly from Windows PE32/PE32+ executables (.rsrc RT_GROUP_ICON/RT_ICON)
+  or standalone .ico files (pure Python stdlib — zero external dependencies).
+- Filters out uninstallers, help files, documentation, web links, updaters, and redistributables.
+- Creates XDG .desktop entries in ~/.local/share/applications/ launching via oyo-run-exe --prefix
+  so the program always runs in the exact Proton prefix it was installed in.
+- Provides CLI & GTK3 uninstall removing the .desktop entry, icon, metadata, and prefix cleanly.
+"""
+import argparse
+import hashlib
+import json
+import os
+import re
+import shlex
+import shutil
+import struct
+import subprocess
+import sys
+from pathlib import Path
+
+DATA_HOME = Path(os.environ.get("XDG_DATA_HOME") or (Path.home() / ".local/share"))
+META_DIR = DATA_HOME / "on-your-own" / "windows-apps"
+APPS_DIR = DATA_HOME / "applications"
+ICONS_DIR = DATA_HOME / "icons" / "hicolor" / "256x256" / "apps"
+PREFIX_ROOT = DATA_HOME / "oyo-exe-prefixes"
+
+BLOCKED_EXTS = {
+    ".chm", ".hlp", ".pdf", ".txt", ".html", ".htm", ".url", ".doc", ".docx",
+    ".rtf", ".md", ".ini", ".log", ".xml", ".msi", ".msp", ".cab", ".zip", ".rar",
+}
+
+BLOCKED_EXE_SUBSTRINGS = (
+    "unins00", "uninst", "uninstall", "remove", "repair", "vcredist", "dxsetup",
+    "dotnetfx", "ndp4", "crashreporter", "crashpad", "bugreport",
+)
+
+BLOCKED_EXE_NAMES = {
+    "hh.exe", "winhlp32.exe", "notepad.exe", "wordpad.exe", "write.exe",
+    "iexplore.exe", "msedge.exe", "cmd.exe", "powershell.exe", "regedit.exe",
+    "control.exe", "explorer.exe", "dxdiag.exe", "taskmgr.exe",
+}
+
+BLOCKED_NAME_RE = re.compile(
+    r"(\buninstall(?:er)?\b|\bremove\b|\bhelp\b|\breadme\b|\bread me\b|"
+    r"\bmanual\b|\bdocumentation\b|\buser\s*guide\b|\bguide\b|\bfaq\b|"
+    r"\blicen[cs]e\b|\bchange\s*log\b|\brelease\s*notes\b|\bweb\s*site\b|"
+    r"\bhomepage\b|\bonline\b|\bsupport\b|\bforum\b|\bvisit\b|"
+    r"\bcheck\s*for\s*updates?\b|\bupdater\b|\brepair\b|\bcommand\s*line\b|"
+    r"\bsafe\s*mode\b|\bdebug\b|\babout\b|\bwhats?\s*new\b|\bwhat's\s*new\b)",
+    re.IGNORECASE,
+)
+
+BLOCKED_INSTALLER_STEMS = re.compile(
+    r"(?:^|[-_\s])(setup|install|installer|update|updater|patch|bootstrapper)(?:$|[-_\s\d.])",
+    re.IGNORECASE,
+)
+
+
+def notify(title, body, urgency="normal", icon="on-your-own"):
+    if shutil.which("notify-send"):
+        subprocess.run(
+            ["notify-send", "-u", urgency, "-a", "On Your Own Windows Apps", "-i", icon, title, body],
+            check=False,
+        )
+
+
+def ensure_dirs():
+    META_DIR.mkdir(parents=True, exist_ok=True)
+    APPS_DIR.mkdir(parents=True, exist_ok=True)
+    ICONS_DIR.mkdir(parents=True, exist_ok=True)
+
+
+def refresh_desktop_caches():
+    if shutil.which("update-desktop-database"):
+        subprocess.run(["update-desktop-database", str(APPS_DIR)], check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    icon_root = DATA_HOME / "icons" / "hicolor"
+    if shutil.which("gtk-update-icon-cache") and icon_root.is_dir():
+        subprocess.run(["gtk-update-icon-cache", "-q", "-t", "-f", str(icon_root)], check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def prefix_pfx_dir(prefix: Path) -> Path:
+    """umu-launcher/Proton places the Wine prefix at $WINEPREFIX/pfx; fall back to plain Wine layout."""
+    pfx = prefix / "pfx"
+    if (pfx / "drive_c").is_dir():
+        return pfx
+    return prefix
+
+
+def resolve_windows_path(win_path: str, pfx_dir: Path, base_dir: Path = None):
+    """Map a Windows path like C:\\Program Files\\App\\app.exe to a case-insensitive Linux Path."""
+    if not win_path:
+        return None
+    cleaned = win_path.strip().strip('"').replace("\x00", "")
+    # Expand common Windows env vars inside Wine
+    drive_c = pfx_dir / "drive_c"
+    env_map = {
+        "%programfiles%": str(drive_c / "Program Files"),
+        "%programfiles(x86)%": str(drive_c / "Program Files (x86)"),
+        "%systemroot%": str(drive_c / "windows"),
+        "%windir%": str(drive_c / "windows"),
+    }
+    low = cleaned.lower()
+    for k, v in env_map.items():
+        if low.startswith(k):
+            cleaned = v + cleaned[len(k):]
+            break
+
+    cleaned = cleaned.replace("\\", "/")
+    if re.match(r"^[A-Za-z]:/", cleaned):
+        drive = cleaned[0].lower()
+        rest = cleaned[3:]
+        if drive == "c":
+            root = drive_c
+        else:
+            root = pfx_dir / "dosdevices" / f"{drive}:"
+            if not root.exists():
+                return None
+    elif cleaned.startswith("/"):
+        root = Path("/")
+        rest = cleaned.lstrip("/")
+    elif base_dir is not None:
+        root = base_dir
+        rest = cleaned
+    else:
+        return None
+
+    cur = root
+    for part in rest.split("/"):
+        if not part or part == ".":
+            continue
+        if part == "..":
+            cur = cur.parent
+            continue
+        exact = cur / part
+        if exact.exists():
+            cur = exact
+            continue
+        if not cur.is_dir():
+            return None
+        target_low = part.lower()
+        matched = None
+        try:
+            for entry in os.scandir(cur):
+                if entry.name.lower() == target_low:
+                    matched = Path(entry.path)
+                    break
+        except OSError:
+            return None
+        if matched is None:
+            return None
+        cur = matched
+    return cur
+
+
+def _read_cstr(buf: bytes, off: int) -> str:
+    if off <= 0 or off >= len(buf):
+        return ""
+    end = buf.find(b"\x00", off)
+    if end == -1:
+        end = len(buf)
+    return buf[off:end].decode("cp1252", errors="replace")
+
+
+def _read_wstr(buf: bytes, off: int) -> str:
+    if off <= 0 or off + 1 >= len(buf):
+        return ""
+    end = off
+    while end + 1 < len(buf):
+        if buf[end] == 0 and buf[end + 1] == 0:
+            break
+        end += 2
+    return buf[off:end].decode("utf-16-le", errors="replace")
+
+
+def parse_lnk(path: Path) -> dict:
+    """Minimal [MS-SHLLINK] (.lnk) parser extracting target path, args, working dir, icon."""
+    out = {"target": "", "args": "", "workdir": "", "icon": "", "icon_index": 0, "name": path.stem}
+    try:
+        data = path.read_bytes()
+    except OSError:
+        return out
+    if len(data) < 0x4C or struct.unpack_from("<I", data, 0)[0] != 0x4C:
+        return out
+    link_flags = struct.unpack_from("<I", data, 0x14)[0]
+    out["icon_index"] = struct.unpack_from("<i", data, 0x38)[0]
+
+    has_target_id = bool(link_flags & 0x01)
+    has_link_info = bool(link_flags & 0x02)
+    has_name = bool(link_flags & 0x04)
+    has_rel = bool(link_flags & 0x08)
+    has_workdir = bool(link_flags & 0x10)
+    has_args = bool(link_flags & 0x20)
+    has_icon = bool(link_flags & 0x40)
+    is_unicode = bool(link_flags & 0x80)
+
+    pos = 0x4C
+    if has_target_id and pos + 2 <= len(data):
+        id_size = struct.unpack_from("<H", data, pos)[0]
+        pos += 2 + id_size
+
+    if has_link_info and pos + 28 <= len(data):
+        info_size = struct.unpack_from("<I", data, pos)[0]
+        hdr_size = struct.unpack_from("<I", data, pos + 4)[0]
+        info_flags = struct.unpack_from("<I", data, pos + 8)[0]
+        if info_flags & 0x01:
+            base_off = struct.unpack_from("<I", data, pos + 16)[0]
+            suffix_off = struct.unpack_from("<I", data, pos + 24)[0]
+            chunk = data[pos:pos + info_size]
+            base = _read_cstr(chunk, base_off)
+            suffix = _read_cstr(chunk, suffix_off)
+            if hdr_size >= 0x24 and pos + 36 <= len(data):
+                ubase_off = struct.unpack_from("<I", chunk, 28)[0]
+                usuffix_off = struct.unpack_from("<I", chunk, 32)[0]
+                ubase = _read_wstr(chunk, ubase_off)
+                usuffix = _read_wstr(chunk, usuffix_off)
+                if ubase:
+                    base = ubase
+                if usuffix:
+                    suffix = usuffix
+            if base and suffix and not base.endswith("\\") and not suffix.startswith("\\"):
+                out["target"] = base + "\\" + suffix
+            else:
+                out["target"] = base + suffix
+        pos += info_size
+
+    def read_string_data():
+        nonlocal pos
+        if pos + 2 > len(data):
+            return ""
+        n = struct.unpack_from("<H", data, pos)[0]
+        pos += 2
+        if is_unicode:
+            raw = data[pos:pos + n * 2]
+            pos += n * 2
+            return raw.decode("utf-16-le", errors="replace")
+        raw = data[pos:pos + n]
+        pos += n
+        return raw.decode("cp1252", errors="replace")
+
+    rel_path = ""
+    if has_name:
+        desc = read_string_data()
+        if desc and len(desc) < 60 and not desc.startswith("http"):
+            out["name"] = out["name"] or desc
+    if has_rel:
+        rel_path = read_string_data()
+    if has_workdir:
+        out["workdir"] = read_string_data()
+    if has_args:
+        out["args"] = read_string_data()
+    if has_icon:
+        out["icon"] = read_string_data()
+
+    if not out["target"] and rel_path:
+        if out["workdir"]:
+            out["target"] = out["workdir"].rstrip("\\") + "\\" + rel_path.lstrip("\\")
+        else:
+            out["target"] = rel_path
+    return out
+
+
+def _unescape_reg(val: str) -> str:
+    val = val.strip()
+    if val.startswith('"') and val.endswith('"'):
+        val = val[1:-1]
+    return val.replace("\\\\", "\\").replace('\\"', '"')
+
+
+def parse_uninstall_registry(pfx_dir: Path) -> list:
+    """Parse Wine system.reg and user.reg Uninstall entries."""
+    entries = []
+    for reg_name in ("system.reg", "user.reg"):
+        reg_path = pfx_dir / reg_name
+        if not reg_path.is_file():
+            continue
+        try:
+            text = reg_path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        cur_key = None
+        cur_vals = {}
+        def flush():
+            if cur_key and (cur_vals.get("DisplayName") or cur_vals.get("UninstallString")):
+                entries.append(cur_vals.copy())
+        for line in text.splitlines():
+            if line.startswith("[") and "]" in line:
+                flush()
+                cur_key = None
+                cur_vals = {}
+                hdr = line[1:line.index("]")]
+                low = hdr.lower()
+                if "microsoft\\windows\\currentversion\\uninstall\\" in low or "microsoft\\\\windows\\\\currentversion\\\\uninstall\\\\" in low:
+                    cur_key = hdr
+            elif cur_key and "=" in line and line.startswith('"'):
+                m = re.match(r'^"([^"]+)"=(.+)$', line)
+                if not m:
+                    continue
+                k, raw_v = m.group(1), m.group(2)
+                if raw_v.startswith('"'):
+                    cur_vals[k] = _unescape_reg(raw_v)
+        flush()
+    return entries
+
+
+def is_blocked_entry(name: str, target_exe: str, args: str = "") -> bool:
+    name_clean = (name or "").strip()
+    if not name_clean:
+        return True
+    if BLOCKED_NAME_RE.search(name_clean):
+        return True
+    if not target_exe:
+        return True
+    low_target = target_exe.strip().strip('"').lower()
+    ext = os.path.splitext(low_target)[1]
+    if ext in BLOCKED_EXTS or ext != ".exe":
+        return True
+    base = os.path.basename(low_target.replace("\\", "/"))
+    if base in BLOCKED_EXE_NAMES:
+        return True
+    if base == "msiexec.exe":
+        return True
+    for bad in BLOCKED_EXE_SUBSTRINGS:
+        if bad in base:
+            return True
+    low_args = (args or "").lower()
+    if any(tok in low_args for tok in ("/x", "/u", "uninstall", ".chm", ".hlp", ".pdf", ".html", ".htm", "http://", "https://")):
+        return True
+    return False
+
+
+# --- Pure-Python Windows PE32/PE32+ Icon Extractor ---
+
+def _rva_to_offset(rva: int, sections: list):
+    for va, vsize, raw_ptr, raw_size in sections:
+        span = max(vsize, raw_size)
+        if va <= rva < va + span:
+            off = raw_ptr + (rva - va)
+            if off < raw_ptr + raw_size:
+                return off
+    return None
+
+
+def _iter_rsrc_dir(data: bytes, rsrc_off: int, dir_off: int):
+    if dir_off + 16 > len(data):
+        return []
+    n_named, n_id = struct.unpack_from("<HH", data, dir_off + 12)
+    items = []
+    pos = dir_off + 16
+    for _ in range(n_named + n_id):
+        if pos + 8 > len(data):
+            break
+        name_or_id, off_to_data = struct.unpack_from("<II", data, pos)
+        pos += 8
+        is_dir = bool(off_to_data & 0x80000000)
+        rel = off_to_data & 0x7FFFFFFF
+        items.append((name_or_id, is_dir, rsrc_off + rel))
+    return items
+
+
+def extract_pe_icon(src_path: Path, out_base: Path, icon_index: int = 0):
+    """Extract highest-resolution icon from a .ico or PE .exe/.dll file. Returns Path or None."""
+    if not src_path or not src_path.is_file():
+        return None
+    if src_path.suffix.lower() == ".ico":
+        dest = out_base.with_suffix(".ico")
+        try:
+            shutil.copy2(src_path, dest)
+            return dest
+        except OSError:
+            return None
+
+    try:
+        data = src_path.read_bytes()
+    except OSError:
+        return None
+    if len(data) < 0x40 or data[:2] != b"MZ":
+        return None
+    pe_off = struct.unpack_from("<I", data, 0x3C)[0]
+    if pe_off + 24 > len(data) or data[pe_off:pe_off + 4] != b"PE\x00\x00":
+        return None
+    _, n_sections, _, _, _, opt_size, _ = struct.unpack_from("<HHIIIHH", data, pe_off + 4)
+    opt_off = pe_off + 24
+    if opt_off + 2 > len(data):
+        return None
+    magic = struct.unpack_from("<H", data, opt_off)[0]
+    if magic == 0x10B:  # PE32
+        dd_off = opt_off + 96
+    elif magic == 0x20B:  # PE32+
+        dd_off = opt_off + 112
+    else:
+        return None
+    # Resource Directory is DataDirectory[2]
+    if dd_off + 24 > len(data):
+        return None
+    rsrc_rva, rsrc_size = struct.unpack_from("<II", data, dd_off + 16)
+    if rsrc_rva == 0 or rsrc_size == 0:
+        return None
+
+    sec_off = opt_off + opt_size
+    sections = []
+    for i in range(n_sections):
+        s = sec_off + i * 40
+        if s + 40 > len(data):
+            break
+        vsize, va, raw_size, raw_ptr = struct.unpack_from("<IIII", data, s + 8)
+        sections.append((va, vsize, raw_ptr, raw_size))
+
+    rsrc_off = _rva_to_offset(rsrc_rva, sections)
+    if rsrc_off is None:
+        return None
+
+    # Collect RT_ICON (3) and RT_GROUP_ICON (14)
+    rt_icons = {}
+    group_icons = []
+    for res_type, is_dir, sub_off in _iter_rsrc_dir(data, rsrc_off, rsrc_off):
+        if not is_dir:
+            continue
+        if res_type == 3:  # RT_ICON
+            for res_id, is_dir2, lang_dir in _iter_rsrc_dir(data, rsrc_off, sub_off):
+                if not is_dir2:
+                    continue
+                for _, is_dir3, entry_off in _iter_rsrc_dir(data, rsrc_off, lang_dir):
+                    if not is_dir3 and entry_off + 8 <= len(data):
+                        data_rva, data_size = struct.unpack_from("<II", data, entry_off)
+                        raw_off = _rva_to_offset(data_rva, sections)
+                        if raw_off is not None and raw_off + data_size <= len(data):
+                            rt_icons[res_id] = data[raw_off:raw_off + data_size]
+                            break
+        elif res_type == 14:  # RT_GROUP_ICON
+            for grp_id, is_dir2, lang_dir in _iter_rsrc_dir(data, rsrc_off, sub_off):
+                if not is_dir2:
+                    continue
+                for _, is_dir3, entry_off in _iter_rsrc_dir(data, rsrc_off, lang_dir):
+                    if not is_dir3 and entry_off + 8 <= len(data):
+                        data_rva, data_size = struct.unpack_from("<II", data, entry_off)
+                        raw_off = _rva_to_offset(data_rva, sections)
+                        if raw_off is not None and raw_off + data_size <= len(data):
+                            group_icons.append((grp_id, data[raw_off:raw_off + data_size]))
+                            break
+
+    if not group_icons or not rt_icons:
+        return None
+    chosen_idx = icon_index if 0 <= icon_index < len(group_icons) else 0
+    _, grp_blob = group_icons[chosen_idx]
+    if len(grp_blob) < 6:
+        return None
+    _, res_type_id, count = struct.unpack_from("<HHH", grp_blob, 0)
+    if res_type_id != 1 or count == 0:
+        return None
+
+    best = None
+    for i in range(count):
+        eoff = 6 + i * 14
+        if eoff + 14 > len(grp_blob):
+            break
+        w, h, color_cnt, reserved, planes, bit_count, bytes_in_res, n_id = struct.unpack_from("<BBBBHHIH", grp_blob, eoff)
+        blob = rt_icons.get(n_id)
+        if not blob:
+            continue
+        rw = 256 if w == 0 else w
+        rh = 256 if h == 0 else h
+        is_png = blob.startswith(b"\x89PNG\r\n\x1a\n")
+        score = (1 if is_png else 0, rw * rh, bit_count, len(blob))
+        if best is None or score > best[0]:
+            best = (score, w, h, color_cnt, planes, bit_count, is_png, blob)
+
+    if best is None:
+        return None
+    _, w, h, color_cnt, planes, bit_count, is_png, blob = best
+    if is_png:
+        dest = out_base.with_suffix(".png")
+        dest.write_bytes(blob)
+        return dest
+
+    # Wrap raw DIB bitmap inside a valid standalone .ico container
+    dest = out_base.with_suffix(".ico")
+    header = struct.pack("<HHH", 0, 1, 1)
+    entry = struct.pack("<BBBBHHII", w, h, color_cnt, 0, planes or 1, bit_count or 32, len(blob), 22)
+    dest.write_bytes(header + entry + blob)
+    return dest
+
+
+def _shortcut_roots(pfx_dir: Path) -> list:
+    drive_c = pfx_dir / "drive_c"
+    roots = [drive_c / "ProgramData/Microsoft/Windows/Start Menu/Programs"]
+    users_dir = drive_c / "users"
+    if users_dir.is_dir():
+        for u in users_dir.iterdir():
+            if u.is_dir() and u.name.lower() != "public":
+                roots.append(u / "AppData/Roaming/Microsoft/Windows/Start Menu/Programs")
+                roots.append(u / "Desktop")
+        roots.append(users_dir / "Public/Desktop")
+    return [r for r in roots if r.is_dir()]
+
+
+def _app_exe_roots(pfx_dir: Path) -> list:
+    drive_c = pfx_dir / "drive_c"
+    roots = [drive_c / "Program Files", drive_c / "Program Files (x86)"]
+    users_dir = drive_c / "users"
+    if users_dir.is_dir():
+        for u in users_dir.iterdir():
+            if u.is_dir() and u.name.lower() != "public":
+                roots.append(u / "AppData/Local/Programs")
+    return [r for r in roots if r.is_dir()]
+
+
+def collect_snapshot(prefix: Path) -> dict:
+    pfx_dir = prefix_pfx_dir(prefix)
+    lnks = []
+    for root in _shortcut_roots(pfx_dir):
+        for p in root.rglob("*"):
+            if p.is_file() and p.suffix.lower() == ".lnk":
+                lnks.append(str(p))
+    exes = []
+    for root in _app_exe_roots(pfx_dir):
+        for dirpath, _, filenames in os.walk(root):
+            depth = len(Path(dirpath).relative_to(root).parts)
+            if depth > 4:
+                continue
+            for fn in filenames:
+                if fn.lower().endswith(".exe"):
+                    exes.append(str(Path(dirpath) / fn))
+    return {"lnks": sorted(set(lnks)), "exes": sorted(set(exes))}
+
+
+def _desktop_escape(s: str) -> str:
+    return s.replace("%", "%%")
+
+
+def _exec_arg(s: str) -> str:
+    escaped = s.replace("\\", "\\\\").replace('"', '\\"').replace("$", "\\$").replace("`", "\\`")
+    return f'"{escaped}"'
+
+
+def register_app(prefix: Path, name: str, target_exe: Path, args: str = "", icon_src: Path = None, icon_index: int = 0, uninstall_cmd: str = "") -> dict:
+    ensure_dirs()
+    app_id_src = f"{prefix}|{target_exe}|{args}".encode("utf-8", errors="replace")
+    app_id = hashlib.sha256(app_id_src).hexdigest()[:12]
+    safe_slug = re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")[:32] or "winapp"
+    full_id = f"{safe_slug}-{app_id}"
+
+    icon_base = ICONS_DIR / f"oyo-win-{full_id}"
+    icon_file = None
+    if icon_src:
+        icon_file = extract_pe_icon(icon_src, icon_base, icon_index=icon_index)
+    if icon_file is None:
+        icon_file = extract_pe_icon(target_exe, icon_base, icon_index=0)
+    icon_value = str(icon_file) if icon_file else "application-x-ms-dos-executable"
+
+    category = "Game;" if any(tok in str(target_exe).lower() for tok in ("/games/", "steamapps", "gog")) else "Utility;"
+    exec_parts = ["/usr/local/bin/oyo-run-exe", "--prefix", _exec_arg(str(prefix)), _exec_arg(str(target_exe))]
+    if args.strip():
+        try:
+            for tok in shlex.split(args, posix=False):
+                exec_parts.append(_exec_arg(tok))
+        except ValueError:
+            exec_parts.append(_exec_arg(args))
+    exec_line = _desktop_escape(" ".join(exec_parts))
+
+    desktop_path = APPS_DIR / f"oyo-win-{full_id}.desktop"
+    desktop_text = (
+        "[Desktop Entry]\n"
+        "Type=Application\n"
+        "Version=1.0\n"
+        f"Name={name}\n"
+        "Comment=Windows program (On Your Own Proton)\n"
+        f"Exec={exec_line}\n"
+        f"Icon={icon_value}\n"
+        "Terminal=false\n"
+        f"Categories={category}\n"
+        "StartupNotify=true\n"
+        "Actions=Uninstall;\n"
+        "X-OYO-Windows-App=true\n"
+        f"X-OYO-App-Id={full_id}\n"
+        f"X-OYO-Prefix={prefix}\n"
+        "\n"
+        "[Desktop Action Uninstall]\n"
+        f"Name=Uninstall {name}\n"
+        f"Exec=/usr/local/bin/oyo-windows-apps uninstall --confirm-gui {_exec_arg(full_id)}\n"
+        "Icon=edit-delete\n"
+    )
+    desktop_path.write_text(desktop_text, encoding="utf-8")
+    desktop_path.chmod(0o755)
+
+    meta = {
+        "id": full_id,
+        "name": name,
+        "prefix": str(prefix),
+        "target_exe": str(target_exe),
+        "args": args,
+        "desktop_file": str(desktop_path),
+        "icon_file": str(icon_file) if icon_file else "",
+        "icon_value": icon_value,
+        "uninstall_cmd": uninstall_cmd,
+    }
+    (META_DIR / f"{full_id}.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
+    return meta
+
+
+def cmd_snapshot(args):
+    snap = collect_snapshot(Path(args.prefix))
+    Path(args.out).parent.mkdir(parents=True, exist_ok=True)
+    Path(args.out).write_text(json.dumps(snap, indent=2), encoding="utf-8")
+    return 0
+
+
+def cmd_scan(args):
+    prefix = Path(args.prefix).resolve()
+    pfx_dir = prefix_pfx_dir(prefix)
+    before = {"lnks": [], "exes": []}
+    if args.before and Path(args.before).is_file():
+        try:
+            before = json.loads(Path(args.before).read_text(encoding="utf-8"))
+        except Exception:
+            pass
+    before_lnks = set(before.get("lnks", []))
+    before_exes = set(before.get("exes", []))
+
+    reg_entries = parse_uninstall_registry(pfx_dir)
+    uninstall_lookup = {}
+    for re_item in reg_entries:
+        disp = re_item.get("DisplayName", "").strip()
+        ustr = re_item.get("QuietUninstallString") or re_item.get("UninstallString") or ""
+        if disp:
+            uninstall_lookup[disp.lower()] = ustr
+
+    def find_uninstall_cmd(app_name: str) -> str:
+        low = app_name.lower()
+        if low in uninstall_lookup:
+            return uninstall_lookup[low]
+        for k, v in uninstall_lookup.items():
+            if low in k or k in low:
+                return v
+        return ""
+
+    after = collect_snapshot(prefix)
+    new_lnks = [Path(p) for p in after["lnks"] if p not in before_lnks]
+    if not new_lnks and not args.before:
+        new_lnks = [Path(p) for p in after["lnks"]]
+
+    added = []
+    seen_targets = set()
+
+    # Load already-registered targets in this prefix to avoid duplicates
+    if META_DIR.is_dir():
+        for mf in META_DIR.glob("*.json"):
+            try:
+                m = json.loads(mf.read_text(encoding="utf-8"))
+                if m.get("prefix") == str(prefix):
+                    seen_targets.add(m.get("target_exe", "").lower())
+            except Exception:
+                pass
+
+    # Primary: new Start Menu / Desktop .lnk shortcuts
+    for lnk in sorted(new_lnks):
+        info = parse_lnk(lnk)
+        name = re.sub(r"\s+", " ", info.get("name", lnk.stem)).strip()
+        raw_target = info.get("target", "")
+        raw_args = info.get("args", "")
+        if is_blocked_entry(name, raw_target, raw_args):
+            continue
+        target_path = resolve_windows_path(raw_target, pfx_dir, base_dir=lnk.parent)
+        if not target_path or not target_path.is_file():
+            continue
+        if str(target_path).lower() in seen_targets:
+            continue
+        icon_src = None
+        if info.get("icon"):
+            cand = resolve_windows_path(info["icon"].split(",")[0], pfx_dir, base_dir=target_path.parent)
+            if cand and cand.is_file():
+                icon_src = cand
+        meta = register_app(
+            prefix=prefix,
+            name=name,
+            target_exe=target_path,
+            args=raw_args,
+            icon_src=icon_src,
+            icon_index=info.get("icon_index", 0),
+            uninstall_cmd=find_uninstall_cmd(name),
+        )
+        added.append(meta)
+        seen_targets.add(str(target_path).lower())
+
+    # Fallback: new .exe inside Program Files / AppData/Local/Programs when no .lnk was created
+    if not added:
+        new_exes = [Path(p) for p in after["exes"] if p not in before_exes]
+        if not new_exes and not args.before:
+            new_exes = [Path(p) for p in after["exes"]]
+        source_name = Path(args.source_exe).name.lower() if args.source_exe else ""
+        for exe in sorted(new_exes):
+            if exe.name.lower() == source_name:
+                continue
+            if BLOCKED_INSTALLER_STEMS.search(exe.stem):
+                continue
+            # Prefer clean parent folder name when exe name is generic, else exe stem
+            stem = exe.stem
+            if stem.lower() in ("main", "app", "launcher", "start", "bin") and exe.parent.name:
+                disp_name = exe.parent.name
+            else:
+                disp_name = stem
+            if is_blocked_entry(disp_name, str(exe), ""):
+                continue
+            if str(exe).lower() in seen_targets:
+                continue
+            meta = register_app(
+                prefix=prefix,
+                name=disp_name,
+                target_exe=exe,
+                icon_src=exe,
+                uninstall_cmd=find_uninstall_cmd(disp_name),
+            )
+            added.append(meta)
+            seen_targets.add(str(exe).lower())
+
+    if added:
+        refresh_desktop_caches()
+        if not args.quiet:
+            names = ", ".join(m["name"] for m in added[:4])
+            if len(added) > 4:
+                names += f" (+{len(added) - 4} more)"
+            notify("Added to Applications", f"{names} can now be launched from the App Library.")
+    for m in added:
+        print(f"REGISTERED|{m['id']}|{m['name']}|{m['desktop_file']}|{m['icon_value']}|{m['target_exe']}")
+    return 0
+
+
+def load_all_apps() -> list:
+    apps = []
+    if not META_DIR.is_dir():
+        return apps
+    for mf in sorted(META_DIR.glob("*.json")):
+        try:
+            apps.append(json.loads(mf.read_text(encoding="utf-8")))
+        except Exception:
+            pass
+    return apps
+
+
+def cmd_list(args):
+    apps = load_all_apps()
+    if args.json:
+        print(json.dumps(apps, indent=2))
+        return 0
+    if not apps:
+        print("No Windows programs registered yet.")
+        return 0
+    for a in apps:
+        print(f"{a['id']}\t{a['name']}\t{a['prefix']}\t{a['target_exe']}")
+    return 0
+
+
+def _gui_confirm(title: str, body: str) -> bool:
+    try:
+        import gi
+        gi.require_version("Gtk", "3.0")
+        from gi.repository import Gtk
+        dlg = Gtk.MessageDialog(
+            transient_for=None,
+            flags=0,
+            message_type=Gtk.MessageType.QUESTION,
+            buttons=Gtk.ButtonsType.YES_NO,
+            text=title,
+        )
+        dlg.format_secondary_text(body)
+        dlg.set_title("Uninstall Windows Program")
+        resp = dlg.run()
+        dlg.destroy()
+        return resp == Gtk.ResponseType.YES
+    except Exception:
+        return True
+
+
+def cmd_uninstall(args):
+    meta_path = META_DIR / f"{args.app_id}.json"
+    if not meta_path.is_file():
+        # Also allow matching by name
+        matches = [a for a in load_all_apps() if a.get("name", "").lower() == args.app_id.lower()]
+        if not matches:
+            print(f"ERROR: Windows app not found: {args.app_id}", file=sys.stderr)
+            return 1
+        meta = matches[0]
+        meta_path = META_DIR / f"{meta['id']}.json"
+    else:
+        meta = json.loads(meta_path.read_text(encoding="utf-8"))
+
+    name = meta.get("name", args.app_id)
+    prefix = meta.get("prefix", "")
+
+    if args.confirm_gui:
+        ok = _gui_confirm(
+            f"Uninstall {name}?",
+            f"This removes {name} from Applications, deletes its icon, and removes its isolated Proton prefix:\n{prefix}",
+        )
+        if not ok:
+            print("Cancelled.")
+            return 0
+
+    # Remove .desktop entry, icon file, and metadata
+    desktop_file = meta.get("desktop_file", "")
+    if desktop_file and Path(desktop_file).is_file():
+        Path(desktop_file).unlink(missing_ok=True)
+    icon_file = meta.get("icon_file", "")
+    if icon_file and Path(icon_file).is_file():
+        Path(icon_file).unlink(missing_ok=True)
+    meta_path.unlink(missing_ok=True)
+
+    # Remove Proton prefix only if inside PREFIX_ROOT and no other app still shares it
+    prefix_removed = False
+    if prefix and not args.keep_prefix:
+        others = [a for a in load_all_apps() if a.get("prefix") == prefix]
+        p_path = Path(prefix).resolve()
+        try:
+            in_managed_root = p_path.is_relative_to(PREFIX_ROOT.resolve())
+        except Exception:
+            in_managed_root = str(p_path).startswith(str(PREFIX_ROOT.resolve()) + os.sep)
+        if not others and in_managed_root and p_path.is_dir():
+            shutil.rmtree(p_path, ignore_errors=True)
+            prefix_removed = True
+
+    refresh_desktop_caches()
+    msg = f"Removed {name} from Applications" + (" and deleted its Proton prefix." if prefix_removed else ".")
+    print(f"UNINSTALLED|{meta['id']}|{name}|prefix_removed={int(prefix_removed)}")
+    if not args.quiet:
+        notify("Windows program uninstalled", msg, icon="edit-delete")
+    return 0
+
+
+def cmd_gui(_args):
+    import gi
+    gi.require_version("Gtk", "3.0")
+    from gi.repository import Gtk, GdkPixbuf, GLib
+
+    class WinAppsWindow(Gtk.Window):
+        def __init__(self):
+            super().__init__(title="Installed Windows Programs (Proton)")
+            self.set_default_size(640, 420)
+            self.set_border_width(12)
+            vbox = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+            self.add(vbox)
+            lbl = Gtk.Label(
+                label="Windows programs installed via Proton (umu-launcher).\nEach app runs inside its own isolated prefix.",
+                xalign=0,
+            )
+            vbox.pack_start(lbl, False, False, 0)
+            self.listbox = Gtk.ListBox()
+            self.listbox.set_selection_mode(Gtk.SelectionMode.NONE)
+            sc = Gtk.ScrolledWindow()
+            sc.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+            sc.add(self.listbox)
+            vbox.pack_start(sc, True, True, 0)
+            self.reload()
+
+        def reload(self):
+            for child in self.listbox.get_children():
+                self.listbox.remove(child)
+            apps = load_all_apps()
+            if not apps:
+                row = Gtk.ListBoxRow()
+                row.add(Gtk.Label(label="No Windows programs installed yet. Click any .exe file to install or run it.", margin=16))
+                self.listbox.add(row)
+            for app in apps:
+                row = Gtk.ListBoxRow()
+                hb = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10, margin=8)
+                icon_path = app.get("icon_file", "")
+                if icon_path and os.path.isfile(icon_path):
+                    try:
+                        pb = GdkPixbuf.Pixbuf.new_from_file_at_scale(icon_path, 32, 32, True)
+                        img = Gtk.Image.new_from_pixbuf(pb)
+                    except Exception:
+                        img = Gtk.Image.new_from_icon_name("application-x-ms-dos-executable", Gtk.IconSize.LARGE_TOOLBAR)
+                else:
+                    img = Gtk.Image.new_from_icon_name("application-x-ms-dos-executable", Gtk.IconSize.LARGE_TOOLBAR)
+                hb.pack_start(img, False, False, 0)
+                tv = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+                n_lbl = Gtk.Label(xalign=0)
+                n_lbl.set_markup(f"<b>{GLib.markup_escape_text(app['name'])}</b>")
+                p_lbl = Gtk.Label(label=app.get("target_exe", ""), xalign=0)
+                p_lbl.set_ellipsize(3)
+                tv.pack_start(n_lbl, False, False, 0)
+                tv.pack_start(p_lbl, False, False, 0)
+                hb.pack_start(tv, True, True, 0)
+                launch_btn = Gtk.Button(label="Launch")
+                launch_btn.connect("clicked", self._on_launch, app)
+                hb.pack_start(launch_btn, False, False, 0)
+                rm_btn = Gtk.Button(label="Uninstall")
+                rm_btn.connect("clicked", self._on_uninstall, app)
+                hb.pack_start(rm_btn, False, False, 0)
+                row.add(hb)
+                self.listbox.add(row)
+            self.listbox.show_all()
+
+        def _on_launch(self, _btn, app):
+            cmd = ["/usr/local/bin/oyo-run-exe", "--prefix", app["prefix"], app["target_exe"]]
+            subprocess.Popen(cmd, start_new_session=True)
+
+        def _on_uninstall(self, _btn, app):
+            subprocess.run(["/usr/local/bin/oyo-windows-apps", "uninstall", "--confirm-gui", app["id"]], check=False)
+            self.reload()
+
+    win = WinAppsWindow()
+    win.connect("destroy", Gtk.main_quit)
+    win.show_all()
+    Gtk.main()
+    return 0
+
+
+def main():
+    ap = argparse.ArgumentParser(description="On Your Own Windows program shortcut & uninstall manager")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+
+    sp_snap = sub.add_parser("snapshot", help="Snapshot .lnk and .exe files before running an installer")
+    sp_snap.add_argument("--prefix", required=True)
+    sp_snap.add_argument("--out", required=True)
+    sp_snap.set_defaults(func=cmd_snapshot)
+
+    sp_scan = sub.add_parser("scan", help="Scan prefix after installer finishes and add valid apps to Applications")
+    sp_scan.add_argument("--prefix", required=True)
+    sp_scan.add_argument("--before")
+    sp_scan.add_argument("--source-exe")
+    sp_scan.add_argument("--quiet", action="store_true")
+    sp_scan.set_defaults(func=cmd_scan)
+
+    sp_list = sub.add_parser("list", help="List registered Windows programs")
+    sp_list.add_argument("--json", action="store_true")
+    sp_list.set_defaults(func=cmd_list)
+
+    sp_rm = sub.add_parser("uninstall", help="Uninstall a registered Windows program and remove its shortcut")
+    sp_rm.add_argument("app_id")
+    sp_rm.add_argument("--confirm-gui", action="store_true")
+    sp_rm.add_argument("--keep-prefix", action="store_true")
+    sp_rm.add_argument("--quiet", action="store_true")
+    sp_rm.set_defaults(func=cmd_uninstall)
+
+    sp_gui = sub.add_parser("gui", help="Open GTK3 manager for installed Windows programs")
+    sp_gui.set_defaults(func=cmd_gui)
+
+    args = ap.parse_args()
+    return args.func(args)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

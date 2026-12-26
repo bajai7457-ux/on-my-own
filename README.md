@@ -1,13 +1,23 @@
-# On Your Own Linux 1.5.1
+# On Your Own Linux 1.6.0
 
-A custom, beginner-friendly, gaming-ready **Debian Testing (`forky`, amd64)** live & installable Linux distribution featuring **offline UEFI & BIOS Calamares installation**, the **COSMIC desktop (`1.12.0`)**, **64-bit & 32-bit Mesa/Vulkan gaming stack**, **Steam + GameMode + MangoHud + `steam-devices` + `umu-launcher 1.4.4`**, **WhiteSur GTK + Inter/JetBrains Mono + Aqua-inspired COSMIC styling**, **Brave Browser (sole default browser)**, and **`live-build`**.
+A custom, beginner-friendly, gaming-ready **Debian Testing (`forky`, amd64)** live & installable Linux distribution featuring **Super-key App Library**, **signed APT terminal updates (GitHub Pages)**, **automatic Proton Windows app shortcuts & uninstall**, **offline UEFI & BIOS Calamares installation**, the **COSMIC desktop (`1.12.0`)**, **64-bit & 32-bit Mesa/Vulkan gaming stack**, **Steam + GameMode + MangoHud + `steam-devices` + `umu-launcher 1.4.4`**, **WhiteSur GTK + Inter/JetBrains Mono + Aqua-inspired COSMIC styling**, **Brave Browser (sole default browser)**, and **`live-build`**.
 
-> **Public Download (no login required):** [GitHub Releases — Latest (`v1.5.1`)](https://github.com/bajai7457-ux/on-my-own/releases/latest)
-> *(Because GitHub Releases limits individual files to 2 GiB, download all `on-your-own-1.5.1-amd64.iso.part-*` files + `.sha256` and combine them using the instructions on the Release page.)*
+> **Public Download (no login required):** [GitHub Releases — Latest (`v1.6.0`)](https://github.com/bajai7457-ux/on-my-own/releases/latest)
+> *(Because GitHub Releases limits individual files to 2 GiB, download all `on-your-own-1.6.0-amd64.iso.part-*` files + `.sha256` and combine them using the instructions on the Release page.)*
 
 > **Safety Warning:** Always test newly built `.iso` images inside **QEMU** or **VirtualBox** first. Flashing an ISO to a USB drive or running the Calamares installer on a physical disk will **permanently erase all data** on the selected drive.
 
 ---
+
+## New in 1.6.0
+
+- **Super (Windows) key tap opens COSMIC App Library:** Bound bare `(modifiers: [Super])` to `System(AppLibrary)` in `/etc/skel/.config/cosmic/com.system76.CosmicSettings.Shortcuts/v1/custom` (live and new users). `Super+Space` still opens the Launcher and all other `Super+key` shortcuts still work.
+- **Updates through the terminal (signed APT repository on GitHub Pages):** All On Your Own files are packaged as versioned `.deb` packages (`on-your-own-archive-keyring`, `on-your-own-scripts`, `on-your-own-settings`, `on-your-own-branding`, `on-your-own-meta`). Tag pushes (`v*`) sign and publish the repo to `https://bajai7457-ux.github.io/on-my-own/` via GitHub Actions using the private key in GitHub Secret `OYO_APT_GPG_PRIVATE_KEY`. All `/etc` files are `dpkg` conffiles and `postinst` never touches `/home/*`, so updates never overwrite user settings.
+  - **One-time setup for existing installs (`v1.5.1` or earlier):**
+    ```bash
+    sudo mkdir -p /etc/apt/keyrings && sudo curl -fsSL https://bajai7457-ux.github.io/on-my-own/on-your-own-archive-keyring.gpg -o /etc/apt/keyrings/on-your-own-archive-keyring.gpg && sudo curl -fsSL https://bajai7457-ux.github.io/on-my-own/on-your-own.sources -o /etc/apt/sources.list.d/on-your-own.sources && sudo apt update && sudo apt install -y on-your-own-meta
+    ```
+- **Windows programs installed via Proton (`oyo-windows-apps` + `oyo-run-exe --prefix`):** After an installer finishes, newly created Start Menu/Desktop `.lnk` shortcuts are scanned (with `Program Files` fallback), icons are extracted directly from the PE `.exe` or `.ico`, uninstallers/help files/docs/updaters are skipped, and a `.desktop` entry is added to Applications launching with the **exact same Proton prefix**. Includes right-click **Uninstall**, a **Windows Apps** button in the Welcome app, and `oyo-windows-apps uninstall <id>`.
 
 ## Fixed in 1.5.1 (Offline Installation — UEFI & BIOS)
 

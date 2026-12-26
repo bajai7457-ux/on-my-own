@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # On Your Own — Direct Windows .exe launcher using umu-launcher (Proton)
 # Runs any clicked .exe from any folder or USB drive with an isolated per-exe prefix.
+# Supports --prefix <dir> so installed Windows apps launch in the exact prefix they were installed in,
+# and automatically registers newly installed programs in Applications with their name & icon.
 set -uo pipefail
 
 APP_NAME="On Your Own Proton Launcher"
@@ -26,6 +28,38 @@ if [ "$(id -u)" -eq 0 ]; then
     exit 1
 fi
 
+CUSTOM_PREFIX=""
+DO_SCAN=1
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --prefix)
+            if [ $# -lt 2 ]; then
+                echo "ERROR: --prefix requires a directory argument." >&2
+                exit 1
+            fi
+            CUSTOM_PREFIX="$2"
+            # When launching an already-installed app by explicit prefix, skip post-run installer scan.
+            DO_SCAN=0
+            shift 2
+            ;;
+        --no-scan)
+            DO_SCAN=0
+            shift
+            ;;
+        --scan)
+            DO_SCAN=1
+            shift
+            ;;
+        --)
+            shift
+            break
+            ;;
+        *)
+            break
+            ;;
+    esac
+done
+
 mkdir -p "$LOG_DIR" "$PREFIX_ROOT"
 
 if [ $# -lt 1 ] || [ -z "${1:-}" ]; then
@@ -35,7 +69,7 @@ if [ $# -lt 1 ] || [ -z "${1:-}" ]; then
     exit 1
 fi
 
-# Requirement 2: Handle any folder, USB mount, or path with spaces/special chars.
+# Handle any folder, USB mount, or path with spaces/special chars.
 RAW_PATH="$1"
 shift || true
 
@@ -52,16 +86,21 @@ if [ ! -f "$EXE_PATH" ]; then
     exit 1
 fi
 
-# Requirement 4: Run from the .exe's own folder so it can find sibling files/DLLs.
+# Run from the .exe's own folder so it can find sibling files/DLLs.
 EXE_DIR="$(dirname -- "$EXE_PATH")"
 EXE_FILE="$(basename -- "$EXE_PATH")"
 STEM="${EXE_FILE%.*}"
 
-# Build a safe, collision-resistant per-exe Proton prefix name (Requirement 3).
+# Build a safe, collision-resistant per-exe Proton prefix name (or reuse --prefix).
 SAFE_NAME="$(printf '%s' "$STEM" | tr '[:upper:]' '[:lower:]' | sed -E 's/[^a-z0-9]+/-/g; s/^-+//; s/-+$//' | cut -c1-40)"
 [ -z "$SAFE_NAME" ] && SAFE_NAME="app"
 PATH_HASH="$(printf '%s' "$EXE_PATH" | sha256sum | cut -c1-12)"
-PREFIX_DIR="${PREFIX_ROOT}/${SAFE_NAME}-${PATH_HASH}"
+
+if [ -n "$CUSTOM_PREFIX" ]; then
+    PREFIX_DIR="$CUSTOM_PREFIX"
+else
+    PREFIX_DIR="${PREFIX_ROOT}/${SAFE_NAME}-${PATH_HASH}"
+fi
 mkdir -p "$PREFIX_DIR"
 
 STAMP="$(date +%Y%m%d-%H%M%S)"
@@ -74,6 +113,7 @@ LOG_FILE="${LOG_DIR}/${SAFE_NAME}-${PATH_HASH}-${STAMP}.log"
     echo "Executable: $EXE_PATH"
     echo "WorkDir   : $EXE_DIR"
     echo "Prefix    : $PREFIX_DIR"
+    echo "CustomPfx : ${CUSTOM_PREFIX:-no}"
     echo "ExtraArgs : $*"
     echo "==================================="
 } >> "$LOG_FILE"
@@ -92,7 +132,7 @@ if ! command -v umu-run >/dev/null 2>&1; then
     exit 1
 fi
 
-# Requirement 7: Notify user on first-run download of Steam Linux Runtime / Proton.
+# Notify user on first-run download of Steam Linux Runtime / Proton.
 FIRST_RUN=0
 if [ ! -d "$UMU_DATA" ] || [ -z "$(ls -A "$UMU_DATA" 2>/dev/null || true)" ]; then
     FIRST_RUN=1
@@ -121,8 +161,18 @@ if [ "${OYO_DRY_RUN:-0}" = "1" ]; then
         echo "GAMEID=$GAMEID"
         echo "FIRST_RUN=$FIRST_RUN"
         echo "LOG_FILE=$LOG_FILE"
+        echo "DO_SCAN=$DO_SCAN"
     } | tee -a "$LOG_FILE"
     exit 0
+fi
+
+# Snapshot installed shortcuts/executables before running an installer/program.
+SNAP_FILE=""
+if [ "$DO_SCAN" -eq 1 ] && [ -x /usr/local/bin/oyo-windows-apps ]; then
+    SNAP_FILE="$(mktemp /tmp/oyo-snap-XXXXXX.json 2>/dev/null || true)"
+    if [ -n "$SNAP_FILE" ]; then
+        /usr/local/bin/oyo-windows-apps snapshot --prefix "$PREFIX_DIR" --out "$SNAP_FILE" >> "$LOG_FILE" 2>&1 || true
+    fi
 fi
 
 # Launch the Windows executable directly with umu-run.
@@ -130,9 +180,21 @@ umu-run "$EXE_PATH" "$@" >> "$LOG_FILE" 2>&1
 RC=$?
 
 if [ "$RC" -ne 0 ]; then
+    [ -n "$SNAP_FILE" ] && rm -f "$SNAP_FILE"
     echo "ERROR: umu-run exited with status $RC" >> "$LOG_FILE"
     notify "critical" "Could not start $EXE_FILE (code $RC)" "See log for details:\n${LOG_FILE}"
     exit "$RC"
+fi
+
+# After a successful run/install, register newly installed Windows apps (name + icon) in Applications.
+if [ "$DO_SCAN" -eq 1 ] && [ -x /usr/local/bin/oyo-windows-apps ]; then
+    echo "INFO: Scanning prefix for newly installed Windows programs..." >> "$LOG_FILE"
+    if [ -n "$SNAP_FILE" ] && [ -f "$SNAP_FILE" ]; then
+        /usr/local/bin/oyo-windows-apps scan --prefix "$PREFIX_DIR" --before "$SNAP_FILE" --source-exe "$EXE_PATH" >> "$LOG_FILE" 2>&1 || true
+        rm -f "$SNAP_FILE"
+    else
+        /usr/local/bin/oyo-windows-apps scan --prefix "$PREFIX_DIR" --source-exe "$EXE_PATH" >> "$LOG_FILE" 2>&1 || true
+    fi
 fi
 
 echo "INFO: Exited cleanly (status 0)." >> "$LOG_FILE"

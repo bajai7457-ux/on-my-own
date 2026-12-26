@@ -15,16 +15,20 @@ env USER=root SUDO_USER=root HOME=/root TERM=xterm \
 rm -rf /tmp/whitesur /tmp/WhiteSur.lock
 ls -ld /usr/share/themes/WhiteSur-*
 mkdir -p /etc/skel/.config/gtk-3.0 /etc/skel/.config/gtk-4.0
+if [ ! -f /etc/skel/.config/gtk-3.0/settings.ini ]; then
 cat <<'EOF' > /etc/skel/.config/gtk-3.0/settings.ini
 [Settings]
 gtk-theme-name=WhiteSur-Light
 gtk-font-name=Inter 10
 gtk-icon-theme-name=Papirus-Dark
 EOF
+fi
+if [ ! -f /etc/skel/.config/gtk-4.0/settings.ini ]; then
 cat <<'EOF' > /etc/skel/.config/gtk-4.0/settings.ini
 [Settings]
 gtk-font-name=Inter 10
 gtk-icon-theme-name=Papirus-Dark
 EOF
+fi
 chmod -R a+rX /etc/skel/.config/gtk-3.0 /etc/skel/.config/gtk-4.0 /usr/share/themes/WhiteSur-Dark /usr/share/themes/WhiteSur-Light
 echo "I: [On Your Own] WhiteSur themes & GTK defaults installed cleanly."

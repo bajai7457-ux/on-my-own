@@ -3,6 +3,11 @@
         modifiers: [
             Super,
         ],
+    ): System(AppLibrary),
+    (
+        modifiers: [
+            Super,
+        ],
         key: "space",
     ): System(Launcher),
 }

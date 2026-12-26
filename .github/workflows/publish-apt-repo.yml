@@ -1,0 +1,153 @@
+name: Publish Signed APT Repository to GitHub Pages
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Package version to build & publish (e.g. 1.6.0-1 or 1.5.9-1)"
+        required: true
+        default: "1.6.0-1"
+
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+
+jobs:
+  publish-apt:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Determine Debian package version
+        id: ver
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            RAW="${{ inputs.version }}"
+          else
+            RAW="${GITHUB_REF_NAME}"
+          fi
+          RAW="${RAW#v}"
+          case "$RAW" in
+            *-*) DEB_VER="$RAW" ;;
+            *)   DEB_VER="${RAW}-1" ;;
+          esac
+          echo "deb_ver=$DEB_VER" >> "$GITHUB_OUTPUT"
+          echo "Building APT repo packages for version: $DEB_VER"
+
+      - name: Install packaging and signing tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq dpkg-dev apt-utils gnupg python3
+
+      - name: Build versioned .deb packages
+        run: |
+          chmod 0755 scripts/build-debs.sh
+          mkdir -p /tmp/new-debs
+          scripts/build-debs.sh "${{ steps.ver.outputs.deb_ver }}" /tmp/new-debs
+          ls -lh /tmp/new-debs/
+
+      - name: Check out or initialize gh-pages APT pool (preserving older versions)
+        run: |
+          mkdir -p /tmp/apt-site
+          if git ls-remote --exit-code --heads origin gh-pages >/dev/null 2>&1; then
+            git fetch origin gh-pages
+            git worktree add /tmp/apt-site gh-pages || (git checkout -B gh-pages origin/gh-pages && git checkout - && git worktree add /tmp/apt-site gh-pages)
+          else
+            git worktree add --detach /tmp/apt-site
+            (cd /tmp/apt-site && git checkout --orphan gh-pages && git rm -rf . >/dev/null 2>&1 || true)
+          fi
+          mkdir -p /tmp/apt-site/pool/main/o \
+                   /tmp/apt-site/dists/forky/main/binary-amd64 \
+                   /tmp/apt-site/dists/forky/main/binary-all
+          for deb in /tmp/new-debs/*.deb; do
+            base="$(basename "$deb")"
+            pkg="${base%%_*}"
+            mkdir -p "/tmp/apt-site/pool/main/o/${pkg}"
+            cp -f "$deb" "/tmp/apt-site/pool/main/o/${pkg}/${base}"
+          done
+          cp -f packages-src/on-your-own-archive-keyring/etc/apt/keyrings/on-your-own-archive-keyring.gpg /tmp/apt-site/on-your-own-archive-keyring.gpg
+          cp -f packages-src/on-your-own-archive-keyring/etc/apt/sources.list.d/on-your-own.sources /tmp/apt-site/on-your-own.sources
+          touch /tmp/apt-site/.nojekyll
+
+      - name: Generate Packages, Release, and GPG signatures (Release.gpg + InRelease)
+        env:
+          OYO_APT_GPG_PRIVATE_KEY: ${{ secrets.OYO_APT_GPG_PRIVATE_KEY }}
+        run: |
+          if [ -z "$OYO_APT_GPG_PRIVATE_KEY" ]; then
+            echo "E: GitHub Secret OYO_APT_GPG_PRIVATE_KEY is missing!" >&2
+            exit 1
+          fi
+          export GNUPGHOME="$(mktemp -d /tmp/oyo-gnupg-XXXXXX)"
+          chmod 700 "$GNUPGHOME"
+          trap 'rm -rf "$GNUPGHOME"' EXIT
+          printf '%s\n' "$OYO_APT_GPG_PRIVATE_KEY" | gpg --batch --import
+          KEY_FPR="$(gpg --list-secret-keys --with-colons | awk -F: '/^fpr:/ {print $10; exit}')"
+          echo "Signing with key fingerprint: $KEY_FPR"
+
+          (
+            cd /tmp/apt-site
+            dpkg-scanpackages --multiversion pool/main > dists/forky/main/binary-amd64/Packages
+            gzip -9kf dists/forky/main/binary-amd64/Packages
+            cp dists/forky/main/binary-amd64/Packages dists/forky/main/binary-all/Packages
+            gzip -9kf dists/forky/main/binary-all/Packages
+
+            cat <<'HDR' > /tmp/oyo-apt.conf
+          APT::FTPArchive::Release {
+            Origin "On Your Own";
+            Label "On Your Own Official Repository";
+            Suite "forky";
+            Codename "forky";
+            Architectures "amd64 all";
+            Components "main";
+            Description "Signed APT repository for On Your Own Linux scripts, settings, and branding";
+          };
+          HDR
+            apt-ftparchive -c /tmp/oyo-apt.conf release dists/forky > dists/forky/Release
+            gpg --batch --yes --armor --detach-sign -u "$KEY_FPR" -o dists/forky/Release.gpg dists/forky/Release
+            gpg --batch --yes --clearsign -u "$KEY_FPR" -o dists/forky/InRelease dists/forky/Release
+
+            # Verify signatures against the shipped public keyring!
+            gpgv --keyring /tmp/apt-site/on-your-own-archive-keyring.gpg dists/forky/Release.gpg dists/forky/Release
+            gpgv --keyring /tmp/apt-site/on-your-own-archive-keyring.gpg dists/forky/InRelease
+          )
+
+          cat <<EOF > /tmp/apt-site/index.html
+          <!doctype html>
+          <html lang="en">
+          <head><meta charset="utf-8"><title>On Your Own Linux — Signed APT Repository</title></head>
+          <body style="font-family:system-ui,sans-serif;max-width:760px;margin:40px auto;line-height:1.5;padding:0 16px;">
+          <h1>On Your Own Linux — Signed APT Repository</h1>
+          <p>Latest published version: <strong>${{ steps.ver.outputs.deb_ver }}</strong></p>
+          <h2>One-time setup for existing On Your Own installs</h2>
+          <pre style="background:#0d1321;color:#e5eefc;padding:14px;border-radius:8px;overflow:auto;">sudo mkdir -p /etc/apt/keyrings && sudo curl -fsSL https://bajai7457-ux.github.io/on-my-own/on-your-own-archive-keyring.gpg -o /etc/apt/keyrings/on-your-own-archive-keyring.gpg && sudo curl -fsSL https://bajai7457-ux.github.io/on-my-own/on-your-own.sources -o /etc/apt/sources.list.d/on-your-own.sources && sudo apt update && sudo apt install -y on-your-own-meta</pre>
+          <h2>Regular updates</h2>
+          <pre style="background:#0d1321;color:#e5eefc;padding:14px;border-radius:8px;">sudo apt update &amp;&amp; sudo apt upgrade</pre>
+          </body></html>
+          EOF
+
+      - name: Commit and push updated APT repository to gh-pages
+        run: |
+          cd /tmp/apt-site
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          if git diff --cached --quiet; then
+            echo "No changes to publish."
+          else
+            git commit -m "apt: publish On Your Own ${{ steps.ver.outputs.deb_ver }}"
+            git push origin gh-pages
+          fi
+
+      - name: Upload built .deb packages as artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: on-your-own-debs-${{ steps.ver.outputs.deb_ver }}
+          path: /tmp/new-debs/*.deb
+          retention-days: 30

@@ -7,6 +7,8 @@ on:
     paths:
       - 'Dockerfile.builder'
       - 'iso-builder/**'
+      - 'packages-src/**'
+      - 'scripts/**'
       - '.github/workflows/build-and-simulate.yml'
 
 permissions:
@@ -43,31 +45,49 @@ jobs:
       - name: Build Debian Testing (forky) live-build Docker image
         run: docker build -t oyo-builder:forky -f Dockerfile.builder .
 
-      - name: Build On Your Own 1.5.1 ISO
+      - name: Build versioned On Your Own .deb packages (1.6.0-1)
+        run: |
+          chmod 0755 scripts/build-debs.sh
+          mkdir -p iso-builder/config/packages.chroot
+          rm -f iso-builder/config/packages.chroot/on-your-own-*.deb
+          scripts/build-debs.sh 1.6.0-1 iso-builder/config/packages.chroot
+          ls -lh iso-builder/config/packages.chroot/
+
+      - name: Build On Your Own 1.6.0 ISO
         run: |
           chmod 0755 iso-builder/config/hooks/normal/0*.hook.* \
-                     iso-builder/config/includes.chroot/usr/local/bin/* \
-                     iso-builder/config/includes.chroot/usr/local/sbin/* \
-                     iso-builder/config/includes.chroot/usr/lib/systemd/user-environment-generators/* \
                      iso-builder/config/includes.chroot/usr/local/lib/umu/umu-run
           docker run --rm --privileged \
             -v "${{ github.workspace }}/iso-builder:/work" \
             oyo-builder:forky \
-            bash -eo pipefail -c 'lb clean && lb config && lb build 2>&1 | tee build-1.5.1.log'
+            bash -eo pipefail -c 'lb clean && lb config && lb build 2>&1 | tee build-1.6.0.log'
 
-      - name: Verify ISO integrity, SquashFS < 4 GiB, offline bootloader repo & all v1.4/v1.5/v1.5.1 features
+      - name: Verify ISO integrity, SquashFS < 4 GiB, .deb packages, Super tap, APT repo, offline repo & v1.4-v1.6 features
         run: |
           mkdir -p iso-builder/out
-          sudo cp iso-builder/live-image-amd64.hybrid.iso iso-builder/out/on-your-own-1.5.1-amd64.iso
-          sudo chown "$(id -u):$(id -g)" iso-builder/out/on-your-own-1.5.1-amd64.iso
-          (cd iso-builder/out && sha256sum on-your-own-1.5.1-amd64.iso > on-your-own-1.5.1-amd64.iso.sha256)
-          cat iso-builder/out/on-your-own-1.5.1-amd64.iso.sha256
+          sudo cp iso-builder/live-image-amd64.hybrid.iso iso-builder/out/on-your-own-1.6.0-amd64.iso
+          sudo chown "$(id -u):$(id -g)" iso-builder/out/on-your-own-1.6.0-amd64.iso
+          (cd iso-builder/out && sha256sum on-your-own-1.6.0-amd64.iso > on-your-own-1.6.0-amd64.iso.sha256)
+          cat iso-builder/out/on-your-own-1.6.0-amd64.iso.sha256
           SQ_SIZE=$(stat -c "%s" iso-builder/binary/live/filesystem.squashfs)
           SQ_GIB=$(awk "BEGIN {printf \"%.3f\", ${SQ_SIZE}/1073741824}")
           SPARE_MIB=$(awk "BEGIN {printf \"%.1f\", (4294967296 - ${SQ_SIZE})/1048576}")
           echo "SquashFS size: ${SQ_SIZE} bytes (${SQ_GIB} GiB; ${SPARE_MIB} MiB under 4 GiB FAT32 limit)"
           test "$SQ_SIZE" -lt 4294967296 || { echo "E: SquashFS exceeds 4 GiB FAT32 limit!" >&2; exit 1; }
-          grep -E "^(E:|Err:|dpkg: error)" iso-builder/build-1.5.1.log && exit 1 || true
+          grep -E "^(E:|Err:|dpkg: error)" iso-builder/build-1.6.0.log && exit 1 || true
+          echo "=== Verify v1.6.0 Debian packages, APT repo & Super->AppLibrary ==="
+          for pkg in on-your-own-archive-keyring on-your-own-scripts on-your-own-settings on-your-own-branding on-your-own-meta; do
+            sudo chroot iso-builder/chroot dpkg-query -W -f='${Package} ${Version} ${Status}\n' "$pkg" | grep -q "1.6.0-1 install ok installed" || { echo "E: Missing or wrong version: $pkg" >&2; exit 1; }
+          done
+          test -f iso-builder/chroot/etc/apt/sources.list.d/on-your-own.sources
+          test -s iso-builder/chroot/etc/apt/keyrings/on-your-own-archive-keyring.gpg
+          grep -q "bajai7457-ux.github.io/on-my-own" iso-builder/chroot/etc/apt/sources.list.d/on-your-own.sources
+          grep -q "System(AppLibrary)" iso-builder/chroot/etc/skel/.config/cosmic/com.system76.CosmicSettings.Shortcuts/v1/custom
+          grep -q "System(Launcher)" iso-builder/chroot/etc/skel/.config/cosmic/com.system76.CosmicSettings.Shortcuts/v1/custom
+          test -x iso-builder/chroot/usr/local/bin/oyo-windows-apps
+          grep -q "\-\-prefix" iso-builder/chroot/usr/local/bin/oyo-run-exe
+          python3 -c "import ast; ast.parse(open('iso-builder/chroot/usr/local/bin/oyo-windows-apps', encoding='utf-8').read()); print('oyo-windows-apps syntax OK')"
+          grep -q 'VERSION_ID="1.6.0"' iso-builder/chroot/etc/os-release
           echo "=== Verify v1.5.1 offline bootloader APT repo (binary/oyo-apt) ==="
           test -f iso-builder/binary/oyo-apt/Packages
           test -f iso-builder/binary/oyo-apt/Packages.gz
@@ -198,8 +218,8 @@ jobs:
 
       - name: Run QEMU UEFI boot simulation and record MP4 video
         run: |
-          ISO="${{ github.workspace }}/iso-builder/out/on-your-own-1.5.1-amd64.iso"
-          VIDEO="${{ github.workspace }}/iso-builder/out/on-your-own-1.5.1-uefi-simulation.mp4"
+          ISO="${{ github.workspace }}/iso-builder/out/on-your-own-1.6.0-amd64.iso"
+          VIDEO="${{ github.workspace }}/iso-builder/out/on-your-own-1.6.0-uefi-simulation.mp4"
           KVM_FLAG=""
           if [ "${KVM}" = "available" ]; then
             KVM_FLAG="-enable-kvm -cpu host"
@@ -224,73 +244,67 @@ jobs:
       - name: Upload simulation video, logs, and checksums
         uses: actions/upload-artifact@v4
         with:
-          name: on-your-own-1.5.1-cloud-simulation
+          name: on-your-own-1.6.0-cloud-simulation
           path: |
-            iso-builder/out/on-your-own-1.5.1-uefi-simulation.mp4
-            iso-builder/out/on-your-own-1.5.1-amd64.iso.sha256
-            iso-builder/build-1.5.1.log
+            iso-builder/out/on-your-own-1.6.0-uefi-simulation.mp4
+            iso-builder/out/on-your-own-1.6.0-amd64.iso.sha256
+            iso-builder/build-1.6.0.log
+            iso-builder/config/packages.chroot/on-your-own-*.deb
           retention-days: 30
 
-      - name: Split ISO (<2 GiB parts) and publish public GitHub Release v1.5.1
+      - name: Split ISO (<2 GiB parts) and publish public GitHub Release v1.6.0
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           mkdir -p /tmp/oyo-rel
-          split -b 1900M -d -a 2 iso-builder/out/on-your-own-1.5.1-amd64.iso /tmp/oyo-rel/on-your-own-1.5.1-amd64.iso.part-
+          split -b 1900M -d -a 2 iso-builder/out/on-your-own-1.6.0-amd64.iso /tmp/oyo-rel/on-your-own-1.6.0-amd64.iso.part-
           echo "=== Verify recombined SHA-256 ==="
-          ORIG_SHA=$(awk '{print $1}' iso-builder/out/on-your-own-1.5.1-amd64.iso.sha256)
-          RECOMB_SHA=$(cat /tmp/oyo-rel/on-your-own-1.5.1-amd64.iso.part-* | sha256sum | awk '{print $1}')
+          ORIG_SHA=$(awk '{print $1}' iso-builder/out/on-your-own-1.6.0-amd64.iso.sha256)
+          RECOMB_SHA=$(cat /tmp/oyo-rel/on-your-own-1.6.0-amd64.iso.part-* | sha256sum | awk '{print $1}')
           echo "Original  : $ORIG_SHA"
           echo "Recombined: $RECOMB_SHA"
           test "$ORIG_SHA" = "$RECOMB_SHA"
-          cp iso-builder/out/on-your-own-1.5.1-amd64.iso.sha256 /tmp/oyo-rel/
-          cp iso-builder/out/on-your-own-1.5.1-uefi-simulation.mp4 /tmp/oyo-rel/
+          cp iso-builder/out/on-your-own-1.6.0-amd64.iso.sha256 /tmp/oyo-rel/
+          cp iso-builder/out/on-your-own-1.6.0-uefi-simulation.mp4 /tmp/oyo-rel/
           ls -lh /tmp/oyo-rel/
 
-          PARTS_LIST=$(cd /tmp/oyo-rel && ls on-your-own-1.5.1-amd64.iso.part-* | tr '\n' ' ')
+          PARTS_LIST=$(cd /tmp/oyo-rel && ls on-your-own-1.6.0-amd64.iso.part-* | tr '\n' ' ')
           SQ_SIZE=$(stat -c "%s" iso-builder/binary/live/filesystem.squashfs)
           SQ_GIB=$(awk "BEGIN {printf \"%.3f\", ${SQ_SIZE}/1073741824}")
           SPARE_MIB=$(awk "BEGIN {printf \"%.1f\", (4294967296 - ${SQ_SIZE})/1048576}")
           REPO_DEBS=$(find iso-builder/binary/oyo-apt -maxdepth 1 -name '*.deb' | wc -l)
           REPO_SIZE=$(du -sh iso-builder/binary/oyo-apt | awk '{print $1}')
           cat <<EOF > /tmp/oyo-rel-notes.md
-          # On Your Own Linux 1.5.1 (amd64)
+          # On Your Own Linux 1.6.0 (amd64)
 
-          **Offline Installation Fix — Install cleanly in both UEFI and Legacy BIOS modes with zero internet connection.**
+          **Super Key App Library, Signed Terminal APT Updates (GitHub Pages), and Automatic Windows Program Integration for Proton.**
 
-          ## Fixed in 1.5.1
-          - **Local flat APT repository on the ISO root (\`/oyo-apt\`, ${REPO_DEBS} packages, ${REPO_SIZE}, 0 bytes added to SquashFS):** Includes \`grub-efi\`, \`grub-efi-amd64\`, \`grub-efi-amd64-bin\`, \`grub-efi-amd64-signed\`, \`grub-efi-amd64-unsigned\`, \`shim-signed\`, \`shim-signed-common\`, \`shim-unsigned\`, \`shim-helpers-amd64-signed\`, \`efibootmgr\`, \`grub-pc\`, \`grub-pc-bin\`, \`grub2-common\`, \`grub-common\`, and all recursive dependencies (SHA-256 verified against Debian Testing \`forky/main amd64\`).
-          - **Offline \`calamares-bootloader-config\` & \`calamares-sources-media\`:** Removed Debian's hardcoded \`trixie\` source and online-only \`apt-get install\`. Both UEFI (\`grub-efi\`, \`shim-signed\`, \`efibootmgr\`) and BIOS (\`grub-pc\`) install strictly from \`file:<medium>/oyo-apt ./\` with no DNS hangs or network access.
-          - **Preserved UEFI fallback boot fix:** \`grub-install --removable --no-nvram --force\` and \`EFI/BOOT/grub.cfg\` remain intact for fresh UEFI variables / NVRAM-less firmware.
-          - **Pre-partition safety check (\`/usr/local/bin/oyo-check-install-ready\`):** Wraps \`calamares-install-debian\` to warn the user and stop **before** partitioning if both the offline repo and internet are unavailable.
-          - **Kept everything from 1.5 & 1.4:** Full 64/32-bit Mesa/Vulkan gaming stack, \`steam-installer\`, \`steam-devices\`, GameMode, MangoHud, \`umu-launcher 1.4.4\`, Heroic, GPU detect + optional NVIDIA (+32-bit & undo), COSMIC 1.12.0, WhiteSur-Light/Dark GTK (no Apple logo), Inter & JetBrains Mono, \`Super+Space\` launcher, \`power-profiles-daemon\` + \`upower\`, Brave default (Firefox removed — review https://brave.com/terms-of-use/ before public redistribution).
-          - **SquashFS under 4 GiB:** Live SquashFS size: **\`${SQ_SIZE}\` bytes (\`${SQ_GIB}\` GiB; \`${SPARE_MIB}\` MiB spare under 4 GiB)**.
+          ## What's New in 1.6.0
+          - **Super (Windows) key tap opens COSMIC App Library:** Bound bare \`(modifiers: [Super])\` to \`System(AppLibrary)\` in \`/etc/skel/.config/cosmic/com.system76.CosmicSettings.Shortcuts/v1/custom\` (applies to live and new users). \`Super+Space\` still opens the Launcher and all other \`Super+key\` shortcuts remain intact.
+          - **Versioned \`.deb\` packages & signed APT updates:** Packaged into \`on-your-own-archive-keyring\`, \`on-your-own-scripts\`, \`on-your-own-settings\`, \`on-your-own-branding\`, and \`on-your-own-meta\`. All \`/etc\` files are \`dpkg\` conffiles and \`postinst\` never touches \`/home/*\`, so updates never overwrite user settings. Preconfigured in the ISO pointing at **https://bajai7457-ux.github.io/on-my-own/** (GPG key fingerprint \`50CD3149A40AE44A94D2A0F66B5629FD8195C93C\`; private key stored solely in GitHub Secret \`OYO_APT_GPG_PRIVATE_KEY\`).
+          - **Windows programs via Proton (\`oyo-windows-apps\` + \`oyo-run-exe --prefix\`):** After a Windows installer finishes, \`oyo-windows-apps\` parses Start Menu/Desktop \`.lnk\` shortcuts (and registry Uninstall keys), extracts the program's icon directly from the PE executable or \`.ico\`, skips uninstallers/help files/docs/updaters, and adds a \`.desktop\` launcher to Applications running with the **same Proton prefix**. Includes right-click **Uninstall**, Welcome app **Windows Apps** button, and \`oyo-windows-apps uninstall <id>\`.
+          - **Kept everything from 1.5.1 / 1.5 / 1.4:** Offline UEFI & BIOS bootloader repo (\`/oyo-apt\`, ${REPO_DEBS} packages, ${REPO_SIZE}), UEFI fallback fix, pre-partition check, 64/32-bit Mesa/Vulkan gaming stack, \`steam-installer\`, \`steam-devices\`, GameMode, MangoHud, \`umu-launcher 1.4.4\`, Heroic, GPU detect + optional NVIDIA (+32-bit & undo), WhiteSur GTK (no Apple logo), Inter & JetBrains Mono, \`power-profiles-daemon\` + \`upower\`, Brave default (no Firefox — review https://brave.com/terms-of-use/ before redistributing).
+          - **SquashFS under 4 GiB:** **\`${SQ_SIZE}\` bytes (\`${SQ_GIB}\` GiB; \`${SPARE_MIB}\` MiB spare under 4 GiB)**.
+
+          ## One-time APT Setup for Existing Installs (v1.5.1 or earlier)
+          \`\`\`bash
+          sudo mkdir -p /etc/apt/keyrings && sudo curl -fsSL https://bajai7457-ux.github.io/on-my-own/on-your-own-archive-keyring.gpg -o /etc/apt/keyrings/on-your-own-archive-keyring.gpg && sudo curl -fsSL https://bajai7457-ux.github.io/on-my-own/on-your-own.sources -o /etc/apt/sources.list.d/on-your-own.sources && sudo apt update && sudo apt install -y on-your-own-meta
+          \`\`\`
 
           ## Public Download & Recombine Instructions
-
-          GitHub Releases limits each individual file to **2 GiB**, so the ISO is split into parts (\`${PARTS_LIST}\`).
-
-          1. Download all \`on-your-own-1.5.1-amd64.iso.part-*\` files and \`on-your-own-1.5.1-amd64.iso.sha256\` into one folder.
+          1. Download all \`on-your-own-1.6.0-amd64.iso.part-*\` files (${PARTS_LIST}) and \`on-your-own-1.6.0-amd64.iso.sha256\` into one folder.
           2. Combine them back into one ISO:
-             - **Linux / macOS:**
-               \`\`\`bash
-               cat on-your-own-1.5.1-amd64.iso.part-* > on-your-own-1.5.1-amd64.iso
-               sha256sum -c on-your-own-1.5.1-amd64.iso.sha256
-               \`\`\`
-             - **Windows (Command Prompt):**
-               \`\`\`cmd
-               copy /b on-your-own-1.5.1-amd64.iso.part-00 + on-your-own-1.5.1-amd64.iso.part-01 + on-your-own-1.5.1-amd64.iso.part-02 on-your-own-1.5.1-amd64.iso
-               certutil -hashfile on-your-own-1.5.1-amd64.iso SHA256
-               \`\`\`
+             - **Linux / macOS:** \`cat on-your-own-1.6.0-amd64.iso.part-* > on-your-own-1.6.0-amd64.iso && sha256sum -c on-your-own-1.6.0-amd64.iso.sha256\`
+             - **Windows:** \`copy /b on-your-own-1.6.0-amd64.iso.part-00 + on-your-own-1.6.0-amd64.iso.part-01 + on-your-own-1.6.0-amd64.iso.part-02 on-your-own-1.6.0-amd64.iso\`
           3. Expected SHA-256: \`${ORIG_SHA}\`
           4. Live credentials: username **\`user\`**, password **\`live\`**.
 
           > **Safety Warning:** Always test in **VirtualBox** or **QEMU** first. Only running Calamares or formatting a USB drive erases data.
           EOF
 
-          gh release delete v1.5.1 --yes --cleanup-tag 2>/dev/null || true
-          gh release create v1.5.1 \
-            --title "On Your Own Linux 1.5.1 (amd64)" \
+          gh release delete v1.6.0 --yes --cleanup-tag 2>/dev/null || true
+          gh release create v1.6.0 \
+            --title "On Your Own Linux 1.6.0 (amd64)" \
             --notes-file /tmp/oyo-rel-notes.md \
             --target "${{ github.sha }}" \
             /tmp/oyo-rel/*
