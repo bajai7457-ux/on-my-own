@@ -1,0 +1,795 @@
+name: Build & Verify AjaiCore v1.7 Candidate (NO Tag, NO Release, NO Public APT Push)
+
+on:
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+jobs:
+  build-candidate-iso:
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Free disk space & verify KVM
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          if [ -e /dev/kvm ]; then
+            echo "KVM=available" >> "$GITHUB_ENV"
+            sudo chmod 666 /dev/kvm
+          else
+            echo "KVM=unavailable" >> "$GITHUB_ENV"
+          fi
+          df -h /
+
+      - name: Install live-build & ISO verification tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq live-build debootstrap squashfs-tools xorriso syslinux-utils \
+            grub-efi-amd64-bin grub-pc-bin mtools dosfstools dpkg-dev apt-utils python3 curl jq \
+            qemu-system-x86 ovmf imagemagick
+
+      - name: Build 10 candidate .deb packages (1.7.0-2) and stage canonical 5 for fresh ISO
+        run: |
+          chmod 0755 scripts/build-debs.sh
+          mkdir -p /tmp/ajaicore-debs iso-builder/config/packages.chroot
+          scripts/build-debs.sh 1.7.0-2 /tmp/ajaicore-debs
+          ls -lh /tmp/ajaicore-debs/
+          # Fresh ISO installs the 5 new canonical ajaicore-* packages directly
+          rm -f iso-builder/config/packages.chroot/*.deb
+          cp /tmp/ajaicore-debs/ajaicore-*_1.7.0-2_all.deb iso-builder/config/packages.chroot/
+          ls -lh iso-builder/config/packages.chroot/
+
+      - name: Build candidate ajaicore-1.7-amd64.iso
+        run: |
+          mkdir -p iso-builder/out
+          chmod +x iso-builder/auto/config iso-builder/config/hooks/normal/*
+          (
+            cd iso-builder
+            sudo lb clean
+            sudo lb config
+            sudo lb build 2>&1 | tee out/build-1.7.0.log
+          )
+          test -f iso-builder/live-image-amd64.hybrid.iso
+          cp iso-builder/live-image-amd64.hybrid.iso iso-builder/out/ajaicore-1.7-amd64.iso
+          (cd iso-builder/out && sha256sum ajaicore-1.7-amd64.iso > ajaicore-1.7-amd64.iso.sha256)
+          cat iso-builder/out/ajaicore-1.7-amd64.iso.sha256
+
+      - name: Strictly verify candidate ISO (SquashFS < 4 GiB, branding, hostname, volume label, offline repo)
+        run: |
+          set -euo pipefail
+          ISO="iso-builder/out/ajaicore-1.7-amd64.iso"
+          SQFS="iso-builder/binary/live/filesystem.squashfs"
+          echo "=== SquashFS size check (< 4 GiB = 4294967296 B) ==="
+          SQFS_BYTES=$(stat -c '%s' "$SQFS")
+          LIMIT=4294967296
+          SPARE_MIB=$(python3 -c "print(f'{($LIMIT - $SQFS_BYTES)/1048576:.1f}')")
+          echo "SQUASHFS_BYTES=$SQFS_BYTES ($(python3 -c "print(f'{$SQFS_BYTES/1073741824:.3f}')") GiB), SPARE=${SPARE_MIB} MiB"
+          test "$SQFS_BYTES" -lt "$LIMIT"
+
+          echo "=== ISO Volume Label check ==="
+          isoinfo -d -i "$ISO" | grep -E "Volume id:|Publisher id:|Application id:"
+          isoinfo -d -i "$ISO" | grep -q "Volume id: AJAICORE_1_7"
+
+          echo "=== Installed AjaiCore packages check ==="
+          for pkg in ajaicore-archive-keyring ajaicore-scripts ajaicore-settings ajaicore-branding ajaicore-meta; do
+            sudo chroot iso-builder/chroot dpkg-query -W -f='${Package} ${Version} ${Status}\n' "$pkg" | grep -q "1.7.0-2 install ok installed"
+          done
+
+          echo "=== os-release & hostname check ==="
+          sudo cat iso-builder/chroot/etc/os-release
+          sudo grep -q 'NAME="AjaiCore"' iso-builder/chroot/etc/os-release
+          sudo grep -q 'ID=ajaicore' iso-builder/chroot/etc/os-release
+          sudo grep -q 'ID_LIKE=debian' iso-builder/chroot/etc/os-release
+          sudo grep -q 'VERSION_ID="1.7.0"' iso-builder/chroot/etc/os-release
+          echo "HOSTNAME=$(sudo cat iso-builder/chroot/etc/hostname)"
+          test "$(sudo cat iso-builder/chroot/etc/hostname | tr -d '[:space:]')" = "ajaicore"
+
+          echo "=== Compatibility symlinks check ==="
+          for sym in /usr/local/bin/oyo-run-exe /usr/local/bin/oyo-windows-apps /usr/local/bin/oyo-manage-desktop /usr/bin/ajaicore-manage-desktop /usr/bin/oyo-manage-desktop /usr/local/sbin/oyo-apply-branding; do
+            sudo test -e "iso-builder/chroot${sym}" && echo "SYMLINK_OK: $sym -> $(sudo readlink -f "iso-builder/chroot${sym}")"
+          done
+
+          echo "=== Plymouth, Calamares & GRUB branding check ==="
+          sudo grep -q "Name=AjaiCore" iso-builder/chroot/usr/share/plymouth/themes/ajaicore/ajaicore.plymouth
+          sudo grep -q "productName:         AjaiCore" iso-builder/chroot/etc/calamares/branding/ajaicore/branding.desc
+          sudo grep -q "AjaiCore Live" iso-builder/binary/boot/grub/grub.cfg
+          sudo grep -q "AjaiCore Live" iso-builder/binary/isolinux/live.cfg || sudo grep -q "AjaiCore Live" iso-builder/binary/isolinux/menu.cfg
+
+          echo "=== Offline bootloader APT repo check ==="
+          DEB_COUNT=$(find iso-builder/binary/oyo-apt -maxdepth 1 -name '*.deb' | wc -l)
+          echo "OYO_APT_DEB_COUNT=$DEB_COUNT"
+          test "$DEB_COUNT" -ge 40
+
+          echo "=== APT repo address & keyring preserved ==="
+          grep -q "bajai7457-ux.github.io/on-my-own" iso-builder/chroot/etc/apt/sources.list.d/on-your-own.sources
+          sudo test -s iso-builder/chroot/etc/apt/keyrings/on-your-own-archive-keyring.gpg
+
+          echo "=== Verify NO leftover 'On Your Own' in key chroot branding files ==="
+          ! sudo grep -q "On Your Own" iso-builder/chroot/etc/os-release iso-builder/chroot/etc/issue iso-builder/chroot/etc/lsb-release iso-builder/chroot/etc/calamares/branding/ajaicore/branding.desc
+
+          echo "CANDIDATE_ISO_CHECKS_PASS"
+
+      - name: Split candidate ISO into private workflow artifact parts
+        run: |
+          mkdir -p /tmp/cand-iso
+          split -b 1900M -d -a 2 iso-builder/out/ajaicore-1.7-amd64.iso /tmp/cand-iso/ajaicore-1.7-amd64.iso.part-
+          cp iso-builder/out/ajaicore-1.7-amd64.iso.sha256 /tmp/cand-iso/
+          cp iso-builder/out/build-1.7.0.log /tmp/cand-iso/
+          ls -lh /tmp/cand-iso/
+
+      - name: Upload candidate ISO parts (private artifact, NOT a public release)
+        uses: actions/upload-artifact@v4
+        with:
+          name: ajaicore-170-candidate-iso
+          path: /tmp/cand-iso/
+          retention-days: 7
+
+      - name: Upload 10 candidate .deb packages
+        uses: actions/upload-artifact@v4
+        with:
+          name: ajaicore-170-candidate-debs
+          path: /tmp/ajaicore-debs/
+          retention-days: 7
+
+  test-fresh-offline-install:
+    needs: build-candidate-iso
+    runs-on: ubuntu-latest
+    timeout-minutes: 55
+
+    steps:
+      - name: Free disk space & verify KVM
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          if [ -e /dev/kvm ]; then
+            echo "KVM=available" >> "$GITHUB_ENV"
+            sudo chmod 666 /dev/kvm
+          else
+            echo "KVM=unavailable" >> "$GITHUB_ENV"
+          fi
+
+      - name: Install QEMU, OVMF & ImageMagick
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq qemu-system-x86 ovmf imagemagick
+
+      - name: Download & recombine candidate ISO
+        uses: actions/download-artifact@v4
+        with:
+          name: ajaicore-170-candidate-iso
+          path: /tmp/off/dl
+
+      - name: Verify candidate ISO checksum & prepare offline install test
+        run: |
+          mkdir -p /tmp/off/out /tmp/off/assets
+          cat /tmp/off/dl/ajaicore-1.7-amd64.iso.part-* > /tmp/off/ajaicore-1.7-amd64.iso
+          (cd /tmp/off && cp /tmp/off/dl/ajaicore-1.7-amd64.iso.sha256 . && sha256sum -c ajaicore-1.7-amd64.iso.sha256)
+          rm -rf /tmp/off/dl
+
+          cat <<'EOF' > /tmp/off/assets/run_live_offline.sh
+          #!/usr/bin/env bash
+          set -uo pipefail
+          log() { sudo sh -c "printf '\n%s\n' '$1' > /dev/ttyS0"; }
+          sudo sh -c "{
+            echo '===LIVE_AJAICORE_INFO==='
+            hostname
+            cat /etc/os-release
+            cat /etc/issue
+            dpkg-query -W -f='\${Package} \${Version}\n' ajaicore-meta ajaicore-branding ajaicore-scripts ajaicore-settings ajaicore-archive-keyring 2>&1 || true
+          } > /dev/ttyS0"
+          export QT_AUTO_SCREEN_SCALE_FACTOR=1
+          xhost +si:localuser:root >/dev/null 2>&1 || true
+          sudo mv /etc/fstab /etc/fstab.orig.calamares 2>/dev/null || true
+          sudo -E env DISPLAY="${DISPLAY:-:0}" WAYLAND_DISPLAY="${WAYLAND_DISPLAY:-wayland-1}" XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/1000}" \
+            calamares >/tmp/cal_full.log 2>&1 &
+          sleep 7
+          log "ACT|cal_drive"
+          sleep 50
+          for i in $(seq 1 95); do
+            if ! pgrep -x calamares >/dev/null 2>&1; then break; fi
+            if grep -qiE "Installation finished|All done|finished.*Successfully" /tmp/cal_full.log 2>/dev/null; then
+              sleep 8; break
+            fi
+            sleep 10
+          done
+          sudo sh -c "echo '===CALAMARES_TAIL===' > /dev/ttyS0; tail -n 20 /tmp/cal_full.log >> /dev/ttyS0 2>&1 || true"
+          pkill -9 calamares 2>/dev/null || true
+          sleep 2
+          log "READY_INST_BOOT"
+          sleep 2
+          sudo poweroff
+          EOF
+
+          cat <<'EOF' > /tmp/off/assets/verify_installed.sh
+          #!/usr/bin/env bash
+          set -uo pipefail
+          PASS="installpass"
+          SUDO() { echo "$PASS" | sudo -S -p '' "$@"; }
+          SUDO sh -c "{
+            echo '===OFFLINE_INSTALLED_AJAICORE==='
+            hostname
+            cat /etc/os-release
+            cat /etc/lsb-release
+            ls -la /usr/local/bin/ajaicore-manage-desktop /usr/local/bin/oyo-manage-desktop /usr/bin/ajaicore-manage-desktop /usr/bin/oyo-manage-desktop 2>&1 || true
+            ajaicore-manage-desktop status 2>&1 || true
+            oyo-manage-desktop status 2>&1 || true
+            echo '===OFFLINE_INSTALL_DONE==='
+          } > /dev/ttyS0"
+          sleep 2
+          SUDO poweroff
+          EOF
+
+          chmod 0755 /tmp/off/assets/*.sh
+          truncate -s 16M /tmp/off/assets.img
+          mkfs.ext4 -q -F -L off17 /tmp/off/assets.img
+          mkdir -p /tmp/off/mnt
+          sudo mount -o loop /tmp/off/assets.img /tmp/off/mnt
+          sudo cp /tmp/off/assets/*.sh /tmp/off/mnt/
+          sudo chmod 0755 /tmp/off/mnt/*.sh
+          sudo umount /tmp/off/mnt
+          qemu-img create -f qcow2 /tmp/off/install-target.qcow2 35G
+
+      - name: Run fully offline UEFI install (-nic none) & fresh-NVRAM boot
+        run: |
+          cat <<'PYEOF' > /tmp/off/qctl.py
+          import json, socket, sys, time
+          MON, QMP = "/tmp/off/mon.sock", "/tmp/off/qmp.sock"
+          KEYMAP = {
+              " ": "spc", "\n": "ret", "-": "minus", "_": "shift-minus",
+              ".": "dot", "/": "slash", ":": "shift-semicolon", ";": "semicolon",
+              "=": "equal", ">": "shift-dot", "<": "shift-comma", "'": "apostrophe",
+              '"': "shift-apostrophe", ",": "comma", "\\": "backslash",
+              "|": "shift-backslash", "&": "shift-7", "$": "shift-4",
+              "~": "shift-grave_accent", "+": "shift-equal", "(": "shift-9",
+              ")": "shift-0", "[": "bracket_left", "]": "bracket_right",
+              "{": "shift-bracket_left", "}": "shift-bracket_right",
+              "!": "shift-1", "@": "shift-2", "#": "shift-3", "%": "shift-5",
+              "^": "shift-6", "*": "shift-8", "?": "shift-slash", "`": "grave_accent",
+          }
+          def mon_cmd(line, wait=0.12):
+              for _ in range(8):
+                  try:
+                      s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                      s.settimeout(10); s.connect(MON)
+                      try: s.recv(4096)
+                      except Exception: pass
+                      s.sendall((line + "\n").encode()); time.sleep(wait)
+                      try: s.recv(4096)
+                      except Exception: pass
+                      s.close(); return
+                  except Exception as e:
+                      last = e; time.sleep(0.4)
+              raise last
+          def qmp_send(ev):
+              s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+              s.settimeout(10); s.connect(QMP); f = s.makefile("rwb")
+              f.readline(); f.write(b'{"execute":"qmp_capabilities"}\n'); f.flush(); f.readline()
+              f.write((json.dumps({"execute":"input-send-event","arguments":{"events":ev}})+"\n").encode())
+              f.flush(); f.readline(); f.close(); s.close()
+          def qmp_click(x, y, button="left", w=1920, h=1080):
+              ax = int(round(x * 32767 / (w - 1))); ay = int(round(y * 32767 / (h - 1)))
+              qmp_send([{"type":"abs","data":{"axis":"x","value":ax}},{"type":"abs","data":{"axis":"y","value":ay}}])
+              time.sleep(0.15)
+              qmp_send([{"type":"btn","data":{"down":True,"button":button}}])
+              time.sleep(0.08)
+              qmp_send([{"type":"btn","data":{"down":False,"button":button}}])
+              time.sleep(0.15)
+          def type_str(text, delay=0.03):
+              for ch in text:
+                  if ch in KEYMAP: k = KEYMAP[ch]
+                  elif ch.isupper(): k = "shift-" + ch.lower()
+                  else: k = ch
+                  mon_cmd(f"sendkey {k}", wait=delay)
+          def ppm_info(path):
+              with open(path, "rb") as f: raw = f.read()
+              pos = 0; header = []
+              while len(header) < 3:
+                  nl = raw.index(b"\n", pos); tok = raw[pos:nl].strip(); pos = nl + 1
+                  if not tok.startswith(b"#"): header.append(tok)
+              w, h = map(int, header[1].split()); data = raw[pos:]
+              def px(x, y):
+                  i = (y * w + x) * 3; return (data[i], data[i+1], data[i+2])
+              uniq = set(); non_bg = 0; total = 0
+              for yy in range(40, h - 40, 80):
+                  for xx in range(40, w - 40, 120):
+                      p = px(xx, yy); uniq.add((p[0]//12, p[1]//12, p[2]//12)); total += 1
+                      if abs(p[0]-36)+abs(p[1]-36)+abs(p[2]-36) > 25: non_bg += 1
+              return w, h, len(uniq), (non_bg / max(1, total))
+          mode = sys.argv[1]
+          if mode == "dump": mon_cmd(f"screendump {sys.argv[2]}", wait=0.7)
+          elif mode == "key": mon_cmd(f"sendkey {sys.argv[2]}", wait=0.25)
+          elif mode == "click": qmp_click(int(sys.argv[2]), int(sys.argv[3]))
+          elif mode == "type":
+              delay = float(sys.argv[4]) if len(sys.argv) > 4 else 0.03
+              type_str(sys.argv[2], delay=delay)
+              if len(sys.argv) > 3 and sys.argv[3] == "ret": mon_cmd("sendkey ret", wait=0.25)
+          elif mode == "wait_greeter":
+              tmp = "/tmp/off/probe.ppm"
+              for s in range(int(sys.argv[2])):
+                  mon_cmd(f"screendump {tmp}", wait=0.4)
+                  try:
+                      w, h, uniq, non_bg = ppm_info(tmp)
+                      if w >= 1024 and uniq >= 10 and non_bg > 0.30:
+                          print(f"GREETER_OK s={s} uniq={uniq}", flush=True); sys.exit(0)
+                  except Exception: pass
+                  time.sleep(2.0)
+              sys.exit(1)
+          elif mode == "quit": mon_cmd("quit", wait=0.4)
+          PYEOF
+
+          ISO="/tmp/off/ajaicore-1.7-amd64.iso"
+          OUT="/tmp/off/out"
+          CTL="python3 /tmp/off/qctl.py"
+          KVM_FLAG=""
+          [ "${KVM}" = "available" ] && KVM_FLAG="-enable-kvm -cpu host"
+          SERIAL_A="$OUT/serial_live_offline.log"; : > "$SERIAL_A"
+          rm -f /tmp/off/mon.sock /tmp/off/qmp.sock
+          qemu-system-x86_64 $KVM_FLAG -m 8192 -smp 4 \
+            -device virtio-vga,xres=1920,yres=1080 \
+            -nic none \
+            -bios /usr/share/ovmf/OVMF.fd \
+            -cdrom "$ISO" -boot d \
+            -drive file=/tmp/off/assets.img,format=raw,if=virtio,readonly=on \
+            -drive file=/tmp/off/install-target.qcow2,format=qcow2,if=virtio \
+            -audiodev none,id=snd0 -device ich9-intel-hda -device hda-duplex,audiodev=snd0 \
+            -usb -device usb-tablet -display none \
+            -serial file:"$SERIAL_A" \
+            -monitor unix:/tmp/off/mon.sock,server,nowait \
+            -qmp unix:/tmp/off/qmp.sock,server,nowait -no-reboot &
+          VM_PID=$!
+          for i in $(seq 1 25); do [ -S /tmp/off/mon.sock ] && [ -S /tmp/off/qmp.sock ] && break; sleep 1; done
+          sleep 3; $CTL dump "$OUT/v17_01_grub.ppm"
+          sleep 28; $CTL dump "$OUT/v17_02_plymouth.ppm"
+          sleep 14; $CTL wait_greeter 90 || true; sleep 5
+          $CTL dump "$OUT/v17_03_live_greeter.ppm"
+          $CTL type "live" ret 0.12; sleep 18
+          $CTL dump "$OUT/v17_04_live_welcome.ppm"
+          $CTL key alt-f4; sleep 2
+          $CTL key meta_l-t; sleep 3
+          $CTL type 'sudo mount -o ro /dev/vda /mnt && /mnt/run_live_offline.sh' ret 0.025
+          SEEN=""
+          for tick in $(seq 1 1150); do
+            if grep -q "ACT|cal_drive" "$SERIAL_A" 2>/dev/null && ! echo "$SEEN" | grep -q ":cal:"; then
+              SEEN="${SEEN}:cal:"
+              $CTL dump "$OUT/v17_05_calamares_welcome.ppm"
+              $CTL key alt-n; sleep 3; $CTL key alt-n; sleep 3; $CTL key alt-n; sleep 4
+              $CTL click 655 268; sleep 0.6; $CTL click 703 300; sleep 0.6; $CTL click 900 300; sleep 1.0
+              $CTL key alt-n; sleep 3
+              $CTL type 'Ajai'; $CTL key tab; $CTL type 'ajai'; $CTL key tab
+              $CTL type 'ajaicore'; $CTL key tab; $CTL type 'installpass'; $CTL key tab
+              $CTL type 'installpass'; sleep 1; $CTL key alt-n; sleep 3
+              $CTL click 1375 900; sleep 2.0; $CTL key alt-i; sleep 1.5
+              $CTL click 1090 560; sleep 2.0; $CTL click 1020 560; sleep 2.0
+            fi
+            kill -0 "$VM_PID" 2>/dev/null || break
+            sleep 1
+          done
+          wait "$VM_PID" 2>/dev/null || true
+
+          # Fresh-NVRAM installed boot (NO ISO, -nic none)
+          SERIAL_B="$OUT/serial_installed_offline.log"; : > "$SERIAL_B"
+          if grep -q "READY_INST_BOOT" "$SERIAL_A" 2>/dev/null; then
+            OVMF_ARGS="-bios /usr/share/ovmf/OVMF.fd"
+            if [ -f /usr/share/OVMF/OVMF_CODE_4M.fd ] && [ -f /usr/share/OVMF/OVMF_VARS_4M.fd ]; then
+              cp /usr/share/OVMF/OVMF_VARS_4M.fd /tmp/off/vars_fresh.fd
+              OVMF_ARGS="-drive if=pflash,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.fd -drive if=pflash,format=raw,file=/tmp/off/vars_fresh.fd"
+            fi
+            rm -f /tmp/off/mon.sock /tmp/off/qmp.sock
+            qemu-system-x86_64 $KVM_FLAG -m 6144 -smp 4 \
+              -device virtio-vga,xres=1920,yres=1080 \
+              -nic none \
+              $OVMF_ARGS \
+              -drive file=/tmp/off/install-target.qcow2,format=qcow2,if=virtio \
+              -drive file=/tmp/off/assets.img,format=raw,if=virtio,readonly=on \
+              -audiodev none,id=snd0 -device ich9-intel-hda -device hda-duplex,audiodev=snd0 \
+              -usb -device usb-tablet -display none \
+              -serial file:"$SERIAL_B" \
+              -monitor unix:/tmp/off/mon.sock,server,nowait \
+              -qmp unix:/tmp/off/qmp.sock,server,nowait -no-reboot &
+            VM_PID=$!
+            for i in $(seq 1 25); do [ -S /tmp/off/mon.sock ] && [ -S /tmp/off/qmp.sock ] && break; sleep 1; done
+            sleep 35; $CTL wait_greeter 90 || true; sleep 6
+            $CTL dump "$OUT/v17_06_inst_greeter.ppm"
+            $CTL type 'installpass' ret 0.12; sleep 18
+            $CTL dump "$OUT/v17_07_inst_desktop.ppm"
+            $CTL key alt-f4; sleep 2
+            $CTL key meta_l-t; sleep 3
+            $CTL type 'echo installpass | sudo -S mount -o ro /dev/vdb /mnt && /mnt/verify_installed.sh' ret 0.025
+            for tick in $(seq 1 180); do kill -0 "$VM_PID" 2>/dev/null || break; sleep 1; done
+            if kill -0 "$VM_PID" 2>/dev/null; then $CTL quit || true; sleep 2; kill -9 "$VM_PID" 2>/dev/null || true; fi
+            wait "$VM_PID" 2>/dev/null || true
+          fi
+
+          for f in "$OUT"/*.ppm; do [ -f "$f" ] && convert "$f" "${f%.ppm}.png" && rm -f "$f"; done
+          echo "=== SERIAL LIVE ==="; cat "$SERIAL_A" || true
+          echo "=== SERIAL INSTALLED ==="; cat "$SERIAL_B" || true
+
+      - name: Upload offline install proof artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ajaicore-170-offline-install-proof
+          path: /tmp/off/out/
+          retention-days: 14
+
+  test-upgrade-proton-de:
+    runs-on: ubuntu-latest
+    timeout-minutes: 65
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Free disk space & verify KVM
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          if [ -e /dev/kvm ]; then
+            echo "KVM=available" >> "$GITHUB_ENV"
+            sudo chmod 666 /dev/kvm
+          else
+            echo "KVM=unavailable" >> "$GITHUB_ENV"
+          fi
+
+      - name: Install QEMU, OVMF, ImageMagick, mingw-w64 & packaging tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq qemu-system-x86 ovmf imagemagick dpkg-dev apt-utils mingw-w64 gnupg
+
+      - name: Download previous v1.6.0 ISO + build local signed candidate APT repo (1.7.0-2)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          mkdir -p /tmp/upg/dl /tmp/upg/out /tmp/upg/assets /tmp/upg/repo/pool/main /tmp/upg/repo/dists/forky/main/binary-amd64
+          gh release download v1.6.0 -R "${{ github.repository }}" -D /tmp/upg/dl --pattern "*.iso.*"
+          SHA_FILE=$(ls /tmp/upg/dl/*.iso.sha256 | head -n1)
+          ISO_NAME=$(awk '{print $2}' "$SHA_FILE")
+          echo "ISO_NAME=$ISO_NAME" >> "$GITHUB_ENV"
+          cat /tmp/upg/dl/${ISO_NAME}.part-* > "/tmp/upg/${ISO_NAME}"
+          (cd /tmp/upg && cp "$SHA_FILE" . && sha256sum -c "$(basename "$SHA_FILE")")
+          rm -rf /tmp/upg/dl
+
+          # Build ALL 10 candidate packages (5 ajaicore-* + 5 transitional on-your-own-*)
+          chmod 0755 scripts/build-debs.sh
+          scripts/build-debs.sh 1.7.0-2 /tmp/upg/repo/pool/main
+          (
+            cd /tmp/upg/repo
+            dpkg-scanpackages --multiversion pool/main > dists/forky/main/binary-amd64/Packages
+            gzip -9kf dists/forky/main/binary-amd64/Packages
+            apt-ftparchive -o APT::FTPArchive::Release::Origin="AjaiCore" \
+                           -o APT::FTPArchive::Release::Label="AjaiCore Official Repository" \
+                           -o APT::FTPArchive::Release::Suite="forky" \
+                           -o APT::FTPArchive::Release::Codename="forky" \
+                           -o APT::FTPArchive::Release::Architectures="amd64 all" \
+                           -o APT::FTPArchive::Release::Components="main" \
+                           release dists/forky > dists/forky/Release
+          )
+          ls -lh /tmp/upg/repo/pool/main/
+
+          # Build safe 64-bit test .exe + grab real 7-Zip installer for Proton test
+          cat <<'CEOF' > /tmp/upg/assets/hello_ajai.c
+          #include <stdio.h>
+          int main(void) {
+              FILE *f = fopen("ajaicore_proton_ok.txt", "w");
+              if (!f) return 2;
+              fprintf(f, "AjaiCore v1.7 Proton OK\n");
+              fclose(f);
+              return 0;
+          }
+          CEOF
+          x86_64-w64-mingw32-gcc -O2 /tmp/upg/assets/hello_ajai.c -o /tmp/upg/assets/hello_ajai.exe
+          curl -fsSL "https://www.7-zip.org/a/7z2409-x64.exe" -o /tmp/upg/assets/7z2409-x64.exe || true
+
+      - name: Prepare upgrade, Proton & desktop-switch scripts
+        run: |
+          cat <<'EOF' > /tmp/upg/assets/run_live.sh
+          #!/usr/bin/env bash
+          set -uo pipefail
+          log() { sudo sh -c "printf '\n%s\n' '$1' > /dev/ttyS0"; }
+          export QT_AUTO_SCREEN_SCALE_FACTOR=1
+          xhost +si:localuser:root >/dev/null 2>&1 || true
+          sudo mv /etc/fstab /etc/fstab.orig.calamares 2>/dev/null || true
+          sudo -E env DISPLAY="${DISPLAY:-:0}" WAYLAND_DISPLAY="${WAYLAND_DISPLAY:-wayland-1}" XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/1000}" \
+            calamares >/tmp/cal_full.log 2>&1 &
+          sleep 7
+          log "ACT|cal_drive"
+          sleep 50
+          for i in $(seq 1 95); do
+            if ! pgrep -x calamares >/dev/null 2>&1; then break; fi
+            if grep -qiE "Installation finished|All done|finished.*Successfully" /tmp/cal_full.log 2>/dev/null; then
+              sleep 8; break
+            fi
+            sleep 10
+          done
+          pkill -9 calamares 2>/dev/null || true
+          sleep 2
+          log "READY_UPGRADE"
+          sleep 2
+          sudo poweroff
+          EOF
+
+          cat <<'EOF' > /tmp/upg/assets/run_upgrade_proton_de.sh
+          #!/usr/bin/env bash
+          set -uo pipefail
+          PASS="installpass"
+          SUDO() { echo "$PASS" | sudo -S -p '' "$@"; }
+          log() { SUDO sh -c "printf '\n%s\n' '$1' > /dev/ttyS0"; }
+
+          # 1. Seed user files, custom settings & a real Proton Windows program (7-Zip) BEFORE upgrade
+          mkdir -p "$HOME/Documents" "$HOME/WinTest" "$HOME/.config/gtk-3.0"
+          echo "USER_FILE_SURVIVES_17" > "$HOME/Documents/keep-me.txt"
+          echo "# custom user comment" >> "$HOME/.config/gtk-3.0/settings.ini"
+          cp /mnt/hello_ajai.exe /mnt/7z2409-x64.exe "$HOME/WinTest/" 2>/dev/null || true
+
+          SUDO sh -c "{
+            echo '===BEFORE_UPGRADE==='
+            cat /etc/os-release
+            hostname
+            dpkg-query -W -f='\${Package} \${Version}\n' on-your-own-archive-keyring on-your-own-scripts on-your-own-settings on-your-own-branding on-your-own-meta 2>&1 || true
+          } > /dev/ttyS0"
+
+          if [ -f "$HOME/WinTest/7z2409-x64.exe" ]; then
+            OYO_NO_NOTIFY=1 /usr/local/bin/oyo-run-exe "$HOME/WinTest/7z2409-x64.exe" /S >/tmp/pre_7z.log 2>&1
+            RC_PRE7Z=$?
+            SUDO sh -c "{
+              echo '===PRE_UPGRADE_7ZIP_PROTON==='
+              echo \"RC_PRE7Z=$RC_PRE7Z\"
+              ls -1d $HOME/.local/share/oyo-exe-prefixes/* 2>&1 || true
+              ls -1 $HOME/.local/share/applications/oyo-win-*.desktop 2>&1 || true
+            } > /dev/ttyS0"
+          fi
+
+          # 2. Configure local candidate APT repo (1.7.0-2 with all 5 ajaicore-* + 5 transitional packages)
+          SUDO sh -c 'echo "deb [trusted=yes] file:/mnt/repo forky main" > /etc/apt/sources.list.d/ajaicore-candidate-test.list'
+          SUDO apt-get update >/tmp/apt_upd.log 2>&1
+          RC_UPD=$?
+          SUDO DEBIAN_FRONTEND=noninteractive apt-get full-upgrade -y >/tmp/apt_fullupg.log 2>&1
+          RC_UPG=$?
+          SUDO sh -c "{
+            echo '===AFTER_FULL_UPGRADE_170_2==='
+            echo \"RC_UPD=$RC_UPD RC_UPG=$RC_UPG\"
+            tail -n 30 /tmp/apt_fullupg.log 2>&1 || true
+            dpkg-query -W -f='\${Package} \${Version} \${Section} \${Status}\n' ajaicore-archive-keyring ajaicore-scripts ajaicore-settings ajaicore-branding ajaicore-meta on-your-own-archive-keyring on-your-own-scripts on-your-own-settings on-your-own-branding on-your-own-meta 2>&1 || true
+            echo '===POST_OS_RELEASE==='
+            cat /etc/os-release
+            echo '===POST_HOSTNAME_PRESERVED==='
+            hostname
+            echo '===POST_USER_FILES_PRESERVED==='
+            cat $HOME/Documents/keep-me.txt
+            grep 'custom user comment' $HOME/.config/gtk-3.0/settings.ini || echo SETTINGS_LOST
+            echo '===POST_COMPAT_SYMLINKS==='
+            ls -la /usr/local/bin/oyo-run-exe /usr/local/bin/ajaicore-run-exe /usr/bin/oyo-manage-desktop /usr/bin/ajaicore-manage-desktop /usr/share/backgrounds/on-your-own 2>&1 || true
+          } > /dev/ttyS0"
+
+          # 3. Verify Proton STILL runs BOTH the pre-upgrade 7-Zip prefix AND a fresh .exe via ajaicore-run-exe!
+          SEVENZ_DESK="$(ls -1 $HOME/.local/share/applications/oyo-win-*.desktop 2>/dev/null | head -n1 || true)"
+          if [ -n "$SEVENZ_DESK" ]; then
+            SUDO sh -c "{
+              echo '===POST_UPGRADE_PROTON_EXISTING_APP==='
+              echo \"DESKTOP=$SEVENZ_DESK\"
+              grep '^Exec=' \"$SEVENZ_DESK\"
+              ls -d $HOME/.local/share/oyo-exe-prefixes/* 2>&1 || true
+            } > /dev/ttyS0"
+            PFX_DIR="$(grep -oE -- '--prefix "[^"]+"' "$SEVENZ_DESK" | sed 's/--prefix "//; s/"$//' | head -n1 || true)"
+            [ -n "$PFX_DIR" ] || PFX_DIR="$(ls -1d $HOME/.local/share/oyo-exe-prefixes/* 2>/dev/null | head -n1 || true)"
+            if [ -n "$PFX_DIR" ] && [ -f "$PFX_DIR/pfx/drive_c/Program Files/7-Zip/7z.exe" ]; then
+              OYO_NO_NOTIFY=1 /usr/local/bin/oyo-run-exe --prefix "$PFX_DIR" "$PFX_DIR/pfx/drive_c/Program Files/7-Zip/7z.exe" i >/tmp/post_7z_run.log 2>&1
+              RC_7ZRUN=$?
+              SUDO sh -c "{ echo \"POST_7Z_EXISTING_PREFIX_RC=$RC_7ZRUN\"; head -n 8 /tmp/post_7z_run.log 2>&1 || true; } > /dev/ttyS0"
+            fi
+          fi
+          rm -f "$HOME/WinTest/ajaicore_proton_ok.txt"
+          OYO_NO_NOTIFY=1 /usr/local/bin/ajaicore-run-exe "$HOME/WinTest/hello_ajai.exe" >/tmp/post_hello.log 2>&1
+          RC_HELLO=$?
+          SUDO sh -c "{
+            echo '===POST_UPGRADE_PROTON_FRESH_EXE==='
+            echo \"RC_HELLO=$RC_HELLO\"
+            cat $HOME/WinTest/ajaicore_proton_ok.txt 2>&1 || echo MARKER_MISSING
+          } > /dev/ttyS0"
+
+          # 4. Verify desktop switching + sudo rescue-cosmic (using short command, no full path!)
+          SUDO ajaicore-manage-desktop install xfce >/tmp/inst_xfce.log 2>&1
+          RC_XFCE=$?
+          SUDO ajaicore-manage-desktop rescue-cosmic >/tmp/rescue_cosmic.log 2>&1
+          RC_RESCUE=$?
+          SUDO sh -c "{
+            echo '===DESKTOP_SWITCH_AND_SHORT_SUDO_RESCUE==='
+            echo \"RC_XFCE=$RC_XFCE RC_RESCUE=$RC_RESCUE\"
+            ajaicore-manage-desktop status 2>&1 || true
+            echo '===UPDATES_CHECK==='
+            apt-get update 2>&1 | tail -n 10 || true
+            echo '===ALL_UPGRADE_CHECKS_DONE==='
+          } > /dev/ttyS0"
+          log "UPGRADE_PROTON_DE_DONE"
+          sleep 2
+          SUDO poweroff
+          EOF
+
+          chmod 0755 /tmp/upg/assets/*.sh
+          truncate -s 64M /tmp/upg/assets.img
+          mkfs.ext4 -q -F -L upg17 /tmp/upg/assets.img
+          mkdir -p /tmp/upg/mnt
+          sudo mount -o loop /tmp/upg/assets.img /tmp/upg/mnt
+          sudo cp /tmp/upg/assets/* /tmp/upg/mnt/
+          sudo cp -a /tmp/upg/repo /tmp/upg/mnt/repo
+          sudo chmod 0755 /tmp/upg/mnt/*.sh
+          sudo umount /tmp/upg/mnt
+          qemu-img create -f qcow2 /tmp/upg/install-target.qcow2 45G
+
+      - name: Run v1.6.0 install -> Proton 7-Zip -> full-upgrade to AjaiCore 1.7.0-2 -> Proton retest -> DE switch + rescue-cosmic
+        run: |
+          cat <<'PYEOF' > /tmp/upg/qctl.py
+          import json, socket, sys, time
+          MON, QMP = "/tmp/upg/mon.sock", "/tmp/upg/qmp.sock"
+          KEYMAP = {
+              " ": "spc", "\n": "ret", "-": "minus", "_": "shift-minus",
+              ".": "dot", "/": "slash", ":": "shift-semicolon", ";": "semicolon",
+              "=": "equal", ">": "shift-dot", "<": "shift-comma", "'": "apostrophe",
+              '"': "shift-apostrophe", ",": "comma", "\\": "backslash",
+              "|": "shift-backslash", "&": "shift-7", "$": "shift-4",
+              "~": "shift-grave_accent", "+": "shift-equal", "(": "shift-9",
+              ")": "shift-0", "[": "bracket_left", "]": "bracket_right",
+              "{": "shift-bracket_left", "}": "shift-bracket_right",
+              "!": "shift-1", "@": "shift-2", "#": "shift-3", "%": "shift-5",
+              "^": "shift-6", "*": "shift-8", "?": "shift-slash", "`": "grave_accent",
+          }
+          def mon_cmd(line, wait=0.12):
+              for _ in range(8):
+                  try:
+                      s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                      s.settimeout(10); s.connect(MON)
+                      try: s.recv(4096)
+                      except Exception: pass
+                      s.sendall((line + "\n").encode()); time.sleep(wait)
+                      try: s.recv(4096)
+                      except Exception: pass
+                      s.close(); return
+                  except Exception as e:
+                      last = e; time.sleep(0.4)
+              raise last
+          def qmp_send(ev):
+              s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+              s.settimeout(10); s.connect(QMP); f = s.makefile("rwb")
+              f.readline(); f.write(b'{"execute":"qmp_capabilities"}\n'); f.flush(); f.readline()
+              f.write((json.dumps({"execute":"input-send-event","arguments":{"events":ev}})+"\n").encode())
+              f.flush(); f.readline(); f.close(); s.close()
+          def qmp_click(x, y, button="left", w=1920, h=1080):
+              ax = int(round(x * 32767 / (w - 1))); ay = int(round(y * 32767 / (h - 1)))
+              qmp_send([{"type":"abs","data":{"axis":"x","value":ax}},{"type":"abs","data":{"axis":"y","value":ay}}])
+              time.sleep(0.15)
+              qmp_send([{"type":"btn","data":{"down":True,"button":button}}])
+              time.sleep(0.08)
+              qmp_send([{"type":"btn","data":{"down":False,"button":button}}])
+              time.sleep(0.15)
+          def type_str(text, delay=0.03):
+              for ch in text:
+                  if ch in KEYMAP: k = KEYMAP[ch]
+                  elif ch.isupper(): k = "shift-" + ch.lower()
+                  else: k = ch
+                  mon_cmd(f"sendkey {k}", wait=delay)
+          def ppm_info(path):
+              with open(path, "rb") as f: raw = f.read()
+              pos = 0; header = []
+              while len(header) < 3:
+                  nl = raw.index(b"\n", pos); tok = raw[pos:nl].strip(); pos = nl + 1
+                  if not tok.startswith(b"#"): header.append(tok)
+              w, h = map(int, header[1].split()); data = raw[pos:]
+              def px(x, y):
+                  i = (y * w + x) * 3; return (data[i], data[i+1], data[i+2])
+              uniq = set(); non_bg = 0; total = 0
+              for yy in range(40, h - 40, 80):
+                  for xx in range(40, w - 40, 120):
+                      p = px(xx, yy); uniq.add((p[0]//12, p[1]//12, p[2]//12)); total += 1
+                      if abs(p[0]-36)+abs(p[1]-36)+abs(p[2]-36) > 25: non_bg += 1
+              return w, h, len(uniq), (non_bg / max(1, total))
+          mode = sys.argv[1]
+          if mode == "dump": mon_cmd(f"screendump {sys.argv[2]}", wait=0.7)
+          elif mode == "key": mon_cmd(f"sendkey {sys.argv[2]}", wait=0.25)
+          elif mode == "click": qmp_click(int(sys.argv[2]), int(sys.argv[3]))
+          elif mode == "type":
+              delay = float(sys.argv[4]) if len(sys.argv) > 4 else 0.03
+              type_str(sys.argv[2], delay=delay)
+              if len(sys.argv) > 3 and sys.argv[3] == "ret": mon_cmd("sendkey ret", wait=0.25)
+          elif mode == "wait_greeter":
+              tmp = "/tmp/upg/probe.ppm"
+              for s in range(int(sys.argv[2])):
+                  mon_cmd(f"screendump {tmp}", wait=0.4)
+                  try:
+                      w, h, uniq, non_bg = ppm_info(tmp)
+                      if w >= 1024 and uniq >= 10 and non_bg > 0.30:
+                          print(f"GREETER_OK s={s} uniq={uniq}", flush=True); sys.exit(0)
+                  except Exception: pass
+                  time.sleep(2.0)
+              sys.exit(1)
+          elif mode == "quit": mon_cmd("quit", wait=0.4)
+          PYEOF
+
+          ISO="/tmp/upg/${ISO_NAME}"
+          OUT="/tmp/upg/out"
+          CTL="python3 /tmp/upg/qctl.py"
+          KVM_FLAG=""
+          [ "${KVM}" = "available" ] && KVM_FLAG="-enable-kvm -cpu host"
+          SERIAL_A="$OUT/serial_A_live.log"; : > "$SERIAL_A"
+          rm -f /tmp/upg/mon.sock /tmp/upg/qmp.sock
+          qemu-system-x86_64 $KVM_FLAG -m 8192 -smp 4 \
+            -device virtio-vga,xres=1920,yres=1080 \
+            -netdev user,id=net0 -device virtio-net-pci,netdev=net0 \
+            -bios /usr/share/ovmf/OVMF.fd \
+            -cdrom "$ISO" -boot d \
+            -drive file=/tmp/upg/assets.img,format=raw,if=virtio,readonly=on \
+            -drive file=/tmp/upg/install-target.qcow2,format=qcow2,if=virtio \
+            -audiodev none,id=snd0 -device ich9-intel-hda -device hda-duplex,audiodev=snd0 \
+            -usb -device usb-tablet -display none \
+            -serial file:"$SERIAL_A" \
+            -monitor unix:/tmp/upg/mon.sock,server,nowait \
+            -qmp unix:/tmp/upg/qmp.sock,server,nowait -no-reboot &
+          VM_PID=$!
+          for i in $(seq 1 25); do [ -S /tmp/upg/mon.sock ] && [ -S /tmp/upg/qmp.sock ] && break; sleep 1; done
+          sleep 45; $CTL wait_greeter 90 || true; sleep 5
+          $CTL type "live" ret 0.12; sleep 18
+          $CTL key alt-f4; sleep 2
+          $CTL key meta_l-t; sleep 3
+          $CTL type 'sudo mount -o ro /dev/vda /mnt && /mnt/run_live.sh' ret 0.025
+          SEEN=""
+          for tick in $(seq 1 1150); do
+            if grep -q "ACT|cal_drive" "$SERIAL_A" 2>/dev/null && ! echo "$SEEN" | grep -q ":cal:"; then
+              SEEN="${SEEN}:cal:"
+              $CTL key alt-n; sleep 3; $CTL key alt-n; sleep 3; $CTL key alt-n; sleep 4
+              $CTL click 655 268; sleep 0.6; $CTL click 703 300; sleep 0.6; $CTL click 900 300; sleep 1.0
+              $CTL key alt-n; sleep 3
+              $CTL type 'oyo'; $CTL key tab; $CTL type 'oyo'; $CTL key tab
+              $CTL type 'custom-laptop'; $CTL key tab; $CTL type 'installpass'; $CTL key tab
+              $CTL type 'installpass'; sleep 1; $CTL key alt-n; sleep 3
+              $CTL click 1375 900; sleep 2.0; $CTL key alt-i; sleep 1.5
+              $CTL click 1090 560; sleep 2.0; $CTL click 1020 560; sleep 2.0
+            fi
+            kill -0 "$VM_PID" 2>/dev/null || break
+            sleep 1
+          done
+          wait "$VM_PID" 2>/dev/null || true
+
+          SERIAL_B="$OUT/serial_upgrade_proton_de.log"; : > "$SERIAL_B"
+          if grep -q "READY_UPGRADE" "$SERIAL_A" 2>/dev/null; then
+            OVMF_ARGS="-bios /usr/share/ovmf/OVMF.fd"
+            if [ -f /usr/share/OVMF/OVMF_CODE_4M.fd ] && [ -f /usr/share/OVMF/OVMF_VARS_4M.fd ]; then
+              cp /usr/share/OVMF/OVMF_VARS_4M.fd /tmp/upg/vars_fresh.fd
+              OVMF_ARGS="-drive if=pflash,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.fd -drive if=pflash,format=raw,file=/tmp/upg/vars_fresh.fd"
+            fi
+            rm -f /tmp/upg/mon.sock /tmp/upg/qmp.sock
+            qemu-system-x86_64 $KVM_FLAG -m 6144 -smp 4 \
+              -device virtio-vga,xres=1920,yres=1080 \
+              -netdev user,id=net0 -device virtio-net-pci,netdev=net0 \
+              $OVMF_ARGS \
+              -drive file=/tmp/upg/install-target.qcow2,format=qcow2,if=virtio \
+              -drive file=/tmp/upg/assets.img,format=raw,if=virtio,readonly=on \
+              -audiodev none,id=snd0 -device ich9-intel-hda -device hda-duplex,audiodev=snd0 \
+              -usb -device usb-tablet -display none \
+              -serial file:"$SERIAL_B" \
+              -monitor unix:/tmp/upg/mon.sock,server,nowait \
+              -qmp unix:/tmp/upg/qmp.sock,server,nowait -no-reboot &
+            VM_PID=$!
+            for i in $(seq 1 25); do [ -S /tmp/upg/mon.sock ] && [ -S /tmp/upg/qmp.sock ] && break; sleep 1; done
+            sleep 35; $CTL wait_greeter 90 || true; sleep 5
+            $CTL type 'installpass' ret 0.12; sleep 18
+            $CTL key alt-f4; sleep 2
+            $CTL key meta_l-t; sleep 3
+            $CTL type 'echo installpass | sudo -S mount -o ro /dev/vdb /mnt && /mnt/run_upgrade_proton_de.sh' ret 0.025
+            for tick in $(seq 1 1100); do kill -0 "$VM_PID" 2>/dev/null || break; sleep 1; done
+            if kill -0 "$VM_PID" 2>/dev/null; then $CTL dump "$OUT/upg_timeout.ppm" || true; $CTL quit || true; sleep 2; kill -9 "$VM_PID" 2>/dev/null || true; fi
+            wait "$VM_PID" 2>/dev/null || true
+          fi
+
+          for f in "$OUT"/*.ppm; do [ -f "$f" ] && convert "$f" "${f%.ppm}.png" && rm -f "$f"; done
+          echo "=== SERIAL UPGRADE / PROTON / DE ==="
+          cat "$SERIAL_B" || true
+
+      - name: Upload upgrade/Proton/DE proof logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ajaicore-170-upgrade-proton-de-proof
+          path: /tmp/upg/out/
+          retention-days: 14

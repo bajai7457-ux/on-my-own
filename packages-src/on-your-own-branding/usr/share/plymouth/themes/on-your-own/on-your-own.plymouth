@@ -1,8 +1,0 @@
-[Plymouth Theme]
-Name=Ajai core
-Description=Ajai core minimalist midnight-navy boot splash
-ModuleName=script
-
-[script]
-ImageDir=/usr/share/plymouth/themes/on-your-own
-ScriptFile=/usr/share/plymouth/themes/on-your-own/on-your-own.script

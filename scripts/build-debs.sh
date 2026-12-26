@@ -1,16 +1,18 @@
 #!/usr/bin/env bash
-# Build versioned Ajai core .deb packages from packages-src/.
+# Build versioned AjaiCore .deb packages + transitional on-your-own-* packages from packages-src/.
 # Usage: scripts/build-debs.sh <version> [output-dir]
-# Example: scripts/build-debs.sh 1.6.0-1 iso-builder/config/packages.chroot
+# Example: scripts/build-debs.sh 1.7.0-2 build/debs
 set -euo pipefail
 
-RAW_VER="${1:-1.6.0-1}"
+RAW_VER="${1:-1.7.0-2}"
 OUT_DIR="${2:-build/debs}"
 
-# Strip optional leading 'v' from git tags (e.g. v1.6.0 -> 1.6.0-1)
+# Strip optional leading 'v' from git tags (e.g. v1.7 -> 1.7.0-2)
 RAW_VER="${RAW_VER#v}"
 case "$RAW_VER" in
     *-*) DEB_VER="$RAW_VER" ;;
+    *.*.*) DEB_VER="${RAW_VER}-1" ;;
+    *.*) DEB_VER="${RAW_VER}.0-1" ;;
     *)   DEB_VER="${RAW_VER}-1" ;;
 esac
 UPSTREAM_VER="${DEB_VER%%-*}"
@@ -18,20 +20,21 @@ UPSTREAM_VER="${DEB_VER%%-*}"
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 SRC_ROOT="$REPO_ROOT/packages-src"
-STAGE_ROOT="$(mktemp -d /tmp/oyo-deb-stage-XXXXXX)"
+STAGE_ROOT="$(mktemp -d /tmp/ajaicore-deb-stage-XXXXXX)"
 trap 'rm -rf "$STAGE_ROOT"' EXIT
 
 mkdir -p "$OUT_DIR"
 OUT_DIR="$(cd "$OUT_DIR" && pwd)"
 
-echo "I: Building Ajai core .deb packages version=$DEB_VER (upstream=$UPSTREAM_VER) -> $OUT_DIR"
+echo "I: Building AjaiCore .deb packages + transitional packages version=$DEB_VER (upstream=$UPSTREAM_VER) -> $OUT_DIR"
 
 build_pkg() {
     local pkg="$1"
-    local depends="$2"
-    local short_desc="$3"
-    local long_desc="$4"
-    local postinst="${5:-}"
+    local old_pkg="$2"
+    local depends="$3"
+    local short_desc="$4"
+    local long_desc="$5"
+    local postinst="${6:-}"
 
     local pdir="$STAGE_ROOT/$pkg"
     mkdir -p "$pdir/DEBIAN"
@@ -40,17 +43,17 @@ build_pkg() {
     find "$pdir" -name '__pycache__' -exec rm -rf {} + 2>/dev/null || true
     find "$pdir" -name '*.pyc' -delete 2>/dev/null || true
 
-    # Dynamic version stamping for on-your-own-branding
-    if [ "$pkg" = "on-your-own-branding" ]; then
-        mkdir -p "$pdir/usr/share/on-your-own"
-        printf '%s\n' "$UPSTREAM_VER" > "$pdir/usr/share/on-your-own/version"
-        if [ -f "$pdir/etc/calamares/branding/on-your-own/branding.desc" ]; then
+    # Dynamic version stamping for ajaicore-branding
+    if [ "$pkg" = "ajaicore-branding" ]; then
+        mkdir -p "$pdir/usr/share/ajaicore"
+        printf '%s\n' "$UPSTREAM_VER" > "$pdir/usr/share/ajaicore/version"
+        if [ -f "$pdir/etc/calamares/branding/ajaicore/branding.desc" ]; then
             sed -i -E \
                 "s/^( *version: *).*/\1${UPSTREAM_VER}/; \
                  s/^( *shortVersion: *).*/\1${UPSTREAM_VER}/; \
-                 s/^( *versionedName: *).*/\1Ajai core ${UPSTREAM_VER} (forky)/; \
-                 s/^( *shortVersionedName: *).*/\1Ajai core ${UPSTREAM_VER}/" \
-                "$pdir/etc/calamares/branding/on-your-own/branding.desc"
+                 s/^( *versionedName: *).*/\1AjaiCore ${UPSTREAM_VER} (forky)/; \
+                 s/^( *shortVersionedName: *).*/\1AjaiCore ${UPSTREAM_VER}/" \
+                "$pdir/etc/calamares/branding/ajaicore/branding.desc"
         fi
     fi
 
@@ -73,9 +76,12 @@ Version: ${DEB_VER}
 Section: admin
 Priority: optional
 Architecture: all
-Maintainer: Ajai core Project <archive@on-your-own.invalid>
+Maintainer: AjaiCore Project <archive@on-your-own.invalid>
 Homepage: https://github.com/bajai7457-ux/on-my-own
 Depends: ${depends}
+Replaces: ${old_pkg} (<< ${DEB_VER}~)
+Breaks: ${old_pkg} (<< ${DEB_VER}~)
+Provides: ${old_pkg}
 Description: ${short_desc}
  ${long_desc}
 EOF
@@ -90,64 +96,156 @@ EOF
     echo "I: Built $out_deb ($(stat -c '%s' "$out_deb") bytes)"
 }
 
-build_pkg \
-    "on-your-own-archive-keyring" \
-    "apt (>= 2.0)" \
-    "Signed APT archive keyring and repository for Ajai core" \
-    "Installs the public GPG archive signing key and deb822 APT source for Ajai core updates on GitHub Pages."
+build_transitional() {
+    local old_pkg="$1"
+    local new_pkg="$2"
+    local tdir="$STAGE_ROOT/trans_${old_pkg}"
+    mkdir -p "$tdir/DEBIAN"
+    cat <<EOF > "$tdir/DEBIAN/control"
+Package: ${old_pkg}
+Version: ${DEB_VER}
+Section: oldlibs
+Priority: optional
+Architecture: all
+Maintainer: AjaiCore Project <archive@on-your-own.invalid>
+Homepage: https://github.com/bajai7457-ux/on-my-own
+Depends: ${new_pkg} (= ${DEB_VER})
+Description: Transitional package (${old_pkg} -> ${new_pkg})
+ This empty transitional package upgrades existing On Your Own installs
+ cleanly to AjaiCore (${new_pkg}). It can be safely removed after upgrading.
+EOF
+    local out_deb="$OUT_DIR/${old_pkg}_${DEB_VER}_all.deb"
+    dpkg-deb --root-owner-group --build "$tdir" "$out_deb"
+    echo "I: Built transitional $out_deb ($(stat -c '%s' "$out_deb") bytes)"
+}
 
 build_pkg \
-    "on-your-own-scripts" \
-    "python3, python3-gi, gir1.2-gtk-3.0, desktop-file-utils, libnotify-bin, curl" \
-    "Helper scripts, Welcome app, and Proton Windows integration for Ajai core" \
-    "Provides oyo-run-exe, oyo-windows-apps, the Welcome app, GPU/NVIDIA helpers, desktop manager, VLC launcher, and offline installer readiness check. Never modifies files under /home." \
+    "ajaicore-archive-keyring" \
+    "on-your-own-archive-keyring" \
+    "apt (>= 2.0)" \
+    "Signed APT archive keyring and repository for AjaiCore" \
+    "Installs the public GPG archive signing key and deb822 APT source for AjaiCore updates on GitHub Pages. Preserves existing keyring/source paths for seamless upgrades." \
     '#!/bin/sh
 set -e
-ln -sf /usr/local/bin/oyo-manage-desktop /usr/bin/oyo-manage-desktop
-ln -sf /usr/local/bin/oyo-switch-desktop /usr/bin/oyo-switch-desktop
-if command -v update-desktop-database >/dev/null 2>&1; then
-    update-desktop-database -q /usr/share/applications || true
+if [ -f /etc/apt/keyrings/on-your-own-archive-keyring.gpg ]; then
+    ln -sf /etc/apt/keyrings/on-your-own-archive-keyring.gpg /etc/apt/keyrings/ajaicore-archive-keyring.gpg
 fi
 exit 0'
 
 build_pkg \
-    "on-your-own-settings" \
-    "on-your-own-scripts (>= ${DEB_VER})" \
-    "Default desktop and system settings for Ajai core (COSMIC)" \
-    "Provides /etc/skel defaults (including Super tap for App Library and Super+Space for Launcher), GTK defaults, and system drop-ins. All /etc files are conffiles and upgrades never overwrite user settings in /home."
-
-build_pkg \
-    "on-your-own-branding" \
-    "base-files" \
-    "OS branding, wallpapers, icons, Plymouth, and Calamares theme for Ajai core" \
-    "Provides Ajai core logos, wallpapers, Plymouth splash, Calamares theme, and /usr/local/sbin/oyo-apply-branding (persisted across base-files upgrades)." \
+    "ajaicore-scripts" \
+    "on-your-own-scripts" \
+    "python3, python3-gi, gir1.2-gtk-3.0, desktop-file-utils, libnotify-bin, curl" \
+    "Helper scripts, Welcome app, and Proton Windows integration for AjaiCore" \
+    "Provides ajaicore-run-exe, ajaicore-windows-apps, the Welcome app, GPU/NVIDIA helpers, desktop switcher, VLC launcher, and offline installer check. Keeps backward-compatible oyo-* symlinks and never touches user files or Proton prefixes under /home." \
     '#!/bin/sh
 set -e
-if [ -x /usr/local/sbin/oyo-apply-branding ]; then
-    /usr/local/sbin/oyo-apply-branding || true
+# Backward-compatible symlinks so existing shortcuts, scripts, and Windows app entries keep working
+ln -sf /usr/local/bin/ajaicore-welcome /usr/local/bin/on-your-own-welcome
+for s in check-install-ready gaming-check gpu-info manage-desktop run-exe switch-desktop vlc-launch windows-apps; do
+    ln -sf "/usr/local/bin/ajaicore-${s}" "/usr/local/bin/oyo-${s}"
+done
+ln -sf /usr/local/sbin/ajaicore-sync-greeter-bg /usr/local/sbin/oyo-sync-greeter-bg
+# Ensure desktop manager and Switch Desktop work under sudo secure_path on Debian forky
+ln -sf /usr/local/bin/ajaicore-manage-desktop /usr/bin/ajaicore-manage-desktop
+ln -sf /usr/local/bin/ajaicore-manage-desktop /usr/bin/oyo-manage-desktop
+ln -sf /usr/local/bin/ajaicore-switch-desktop /usr/bin/ajaicore-switch-desktop
+ln -sf /usr/local/bin/ajaicore-switch-desktop /usr/bin/oyo-switch-desktop
+if command -v update-desktop-database >/dev/null 2>&1; then
+    update-desktop-database -q /usr/share/applications || true
+fi
+if command -v update-mime-database >/dev/null 2>&1; then
+    update-mime-database /usr/share/mime || true
+fi
+exit 0'
+
+build_pkg \
+    "ajaicore-settings" \
+    "on-your-own-settings" \
+    "ajaicore-scripts (>= ${DEB_VER})" \
+    "Default desktop and system settings for AjaiCore (COSMIC)" \
+    "Provides /etc/skel defaults (including Super tap for App Library and Super+Space for Launcher), GTK defaults, and system drop-ins. All /etc files are conffiles and upgrades never overwrite user settings in /home." \
+    '#!/bin/sh
+set -e
+# Clean up superseded old-named drop-ins that would duplicate Welcome autostart for new users
+if [ -f /etc/skel/.config/autostart/on-your-own-welcome.desktop ] && [ -f /etc/skel/.config/autostart/ajaicore-welcome.desktop ]; then
+    rm -f /etc/skel/.config/autostart/on-your-own-welcome.desktop || true
+fi
+if [ -f /etc/systemd/system/cosmic-greeter-daemon.service.d/10-oyo-wallpaper.conf ] && [ -f /etc/systemd/system/cosmic-greeter-daemon.service.d/10-ajaicore-wallpaper.conf ]; then
+    rm -f /etc/systemd/system/cosmic-greeter-daemon.service.d/10-oyo-wallpaper.conf || true
+fi
+exit 0'
+
+build_pkg \
+    "ajaicore-branding" \
+    "on-your-own-branding" \
+    "base-files" \
+    "OS branding, wallpapers, icons, Plymouth, and Calamares theme for AjaiCore" \
+    "Provides AjaiCore logos, wallpapers, Plymouth splash, Calamares theme, and /usr/local/sbin/ajaicore-apply-branding (persisted across base-files upgrades). Keeps compatibility symlinks for existing wallpaper and icon references." \
+    '#!/bin/sh
+set -e
+ln -sf /usr/local/sbin/ajaicore-apply-branding /usr/local/sbin/oyo-apply-branding
+if [ ! -e /usr/share/backgrounds/on-your-own ]; then
+    ln -s /usr/share/backgrounds/ajaicore /usr/share/backgrounds/on-your-own
+fi
+for sz in 64x64 128x128 256x256 512x512; do
+    if [ -f "/usr/share/icons/hicolor/${sz}/apps/ajaicore.png" ]; then
+        ln -sf "/usr/share/icons/hicolor/${sz}/apps/ajaicore.png" "/usr/share/icons/hicolor/${sz}/apps/on-your-own.png"
+    fi
+done
+if [ -f /usr/share/pixmaps/ajaicore-logo.png ]; then
+    ln -sf /usr/share/pixmaps/ajaicore-logo.png /usr/share/pixmaps/on-your-own-logo.png
+fi
+if [ -x /usr/local/sbin/ajaicore-apply-branding ]; then
+    /usr/local/sbin/ajaicore-apply-branding || true
+fi
+# Update default hostname ONLY if still unset/default ("debian" or "on-your-own")
+if [ -f /etc/hostname ]; then
+    CUR_HN="$(tr -d "[:space:]" < /etc/hostname)"
+    if [ "$CUR_HN" = "debian" ] || [ "$CUR_HN" = "on-your-own" ]; then
+        printf "ajaicore\n" > /etc/hostname
+        if [ -f /etc/hosts ]; then
+            sed -i "s/^127\.0\.1\.1[[:space:]]\+\(debian\|on-your-own\)\$/127.0.1.1\tajaicore/" /etc/hosts || true
+        fi
+    fi
+fi
+if command -v plymouth-set-default-theme >/dev/null 2>&1 && [ -f /usr/share/plymouth/themes/ajaicore/ajaicore.plymouth ]; then
+    CUR_PLY="$(plymouth-set-default-theme 2>/dev/null || true)"
+    if [ -z "$CUR_PLY" ] || [ "$CUR_PLY" = "on-your-own" ]; then
+        plymouth-set-default-theme ajaicore || true
+    fi
 fi
 if command -v gtk-update-icon-cache >/dev/null 2>&1 && [ -d /usr/share/icons/hicolor ]; then
     gtk-update-icon-cache -q -f /usr/share/icons/hicolor || true
 fi
-if [ -x /usr/local/sbin/oyo-sync-greeter-bg ]; then
-    /usr/local/sbin/oyo-sync-greeter-bg || true
+if [ -x /usr/local/sbin/ajaicore-sync-greeter-bg ]; then
+    /usr/local/sbin/ajaicore-sync-greeter-bg || true
 fi
 exit 0'
 
-# Build meta package
-META_DIR="$STAGE_ROOT/on-your-own-meta"
+# Build new canonical meta package
+META_DIR="$STAGE_ROOT/ajaicore-meta"
 mkdir -p "$META_DIR/DEBIAN"
 cat <<EOF > "$META_DIR/DEBIAN/control"
-Package: on-your-own-meta
+Package: ajaicore-meta
 Version: ${DEB_VER}
 Section: metapackages
 Priority: optional
 Architecture: all
-Maintainer: Ajai core Project <archive@on-your-own.invalid>
+Maintainer: AjaiCore Project <archive@on-your-own.invalid>
 Homepage: https://github.com/bajai7457-ux/on-my-own
-Depends: on-your-own-archive-keyring (= ${DEB_VER}), on-your-own-scripts (= ${DEB_VER}), on-your-own-settings (= ${DEB_VER}), on-your-own-branding (= ${DEB_VER})
-Description: Ajai core Linux distribution packages (meta package)
- Keeps all Ajai core scripts, default settings, branding, and APT archive keyring synchronized and updated via apt.
+Depends: ajaicore-archive-keyring (= ${DEB_VER}), ajaicore-scripts (= ${DEB_VER}), ajaicore-settings (= ${DEB_VER}), ajaicore-branding (= ${DEB_VER})
+Replaces: on-your-own-meta (<< ${DEB_VER}~)
+Breaks: on-your-own-meta (<< ${DEB_VER}~)
+Description: AjaiCore Linux distribution packages (meta package)
+ Keeps all AjaiCore scripts, default settings, branding, and APT archive keyring synchronized and updated via apt.
 EOF
-dpkg-deb --root-owner-group --build "$META_DIR" "$OUT_DIR/on-your-own-meta_${DEB_VER}_all.deb"
-echo "I: Built $OUT_DIR/on-your-own-meta_${DEB_VER}_all.deb"
+dpkg-deb --root-owner-group --build "$META_DIR" "$OUT_DIR/ajaicore-meta_${DEB_VER}_all.deb"
+echo "I: Built $OUT_DIR/ajaicore-meta_${DEB_VER}_all.deb"
+
+# Build transitional dummy packages so "sudo apt update && sudo apt full-upgrade" transitions seamlessly
+build_transitional "on-your-own-archive-keyring" "ajaicore-archive-keyring"
+build_transitional "on-your-own-scripts"         "ajaicore-scripts"
+build_transitional "on-your-own-settings"        "ajaicore-settings"
+build_transitional "on-your-own-branding"        "ajaicore-branding"
+build_transitional "on-your-own-meta"            "ajaicore-meta"

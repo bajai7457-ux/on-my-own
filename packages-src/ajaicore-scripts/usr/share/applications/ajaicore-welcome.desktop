@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=AjaiCore Welcome
+Comment=Choose extra apps, backups, firewall, and setup tools
+Exec=/usr/local/bin/ajaicore-welcome
+Icon=ajaicore
+Terminal=false
+Categories=System;Settings;

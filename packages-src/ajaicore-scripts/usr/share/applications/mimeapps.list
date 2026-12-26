@@ -1,0 +1,11 @@
+[Default Applications]
+application/x-ms-dos-executable=ajaicore-proton-exe.desktop
+application/vnd.microsoft.portable-executable=ajaicore-proton-exe.desktop
+application/x-msdownload=ajaicore-proton-exe.desktop
+application/x-dosexec=ajaicore-proton-exe.desktop
+
+[Added Associations]
+application/x-ms-dos-executable=ajaicore-proton-exe.desktop;
+application/vnd.microsoft.portable-executable=ajaicore-proton-exe.desktop;
+application/x-msdownload=ajaicore-proton-exe.desktop;
+application/x-dosexec=ajaicore-proton-exe.desktop;

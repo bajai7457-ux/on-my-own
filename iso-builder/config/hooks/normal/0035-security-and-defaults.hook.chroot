@@ -1,8 +1,8 @@
 #!/bin/sh
 set -e
 
-echo "I: [Ajai core] Configuring UFW firewall defaults and Welcome App permissions..."
-chmod +x /usr/local/bin/on-your-own-welcome || true
+echo "I: [AjaiCore] Configuring UFW firewall defaults and Welcome App permissions..."
+chmod +x /usr/local/bin/ajaicore-welcome || true
 chmod -R a+rX /etc/skel/.config/autostart /etc/skel/.config/gtk-3.0 /etc/skel/.config/gtk-4.0 /etc/skel/.config/cosmic || true
 
 if command -v ufw >/dev/null 2>&1; then

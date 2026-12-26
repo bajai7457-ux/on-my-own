@@ -72,8 +72,8 @@ jobs:
             mkdir -p "/tmp/apt-site/pool/main/o/${pkg}"
             cp -f "$deb" "/tmp/apt-site/pool/main/o/${pkg}/${base}"
           done
-          cp -f packages-src/on-your-own-archive-keyring/etc/apt/keyrings/on-your-own-archive-keyring.gpg /tmp/apt-site/on-your-own-archive-keyring.gpg
-          cp -f packages-src/on-your-own-archive-keyring/etc/apt/sources.list.d/on-your-own.sources /tmp/apt-site/on-your-own.sources
+          cp -f packages-src/ajaicore-archive-keyring/etc/apt/keyrings/on-your-own-archive-keyring.gpg /tmp/apt-site/on-your-own-archive-keyring.gpg
+          cp -f packages-src/ajaicore-archive-keyring/etc/apt/sources.list.d/on-your-own.sources /tmp/apt-site/on-your-own.sources
           touch /tmp/apt-site/.nojekyll
 
       - name: Generate Packages, Release, and GPG signatures (Release.gpg + InRelease)
@@ -100,13 +100,13 @@ jobs:
 
             cat <<'HDR' > /tmp/oyo-apt.conf
           APT::FTPArchive::Release {
-            Origin "Ajai core";
-            Label "Ajai core Official Repository";
+            Origin "AjaiCore";
+            Label "AjaiCore Official Repository";
             Suite "forky";
             Codename "forky";
             Architectures "amd64 all";
             Components "main";
-            Description "Signed APT repository for Ajai core Linux scripts, settings, and branding";
+            Description "Signed APT repository for AjaiCore Linux scripts, settings, and branding";
           };
           HDR
             apt-ftparchive -c /tmp/oyo-apt.conf release dists/forky > dists/forky/Release
@@ -121,11 +121,11 @@ jobs:
           cat <<EOF > /tmp/apt-site/index.html
           <!doctype html>
           <html lang="en">
-          <head><meta charset="utf-8"><title>Ajai core Linux — Signed APT Repository</title></head>
+          <head><meta charset="utf-8"><title>AjaiCore Linux — Signed APT Repository</title></head>
           <body style="font-family:system-ui,sans-serif;max-width:760px;margin:40px auto;line-height:1.5;padding:0 16px;">
-          <h1>Ajai core Linux — Signed APT Repository</h1>
+          <h1>AjaiCore Linux — Signed APT Repository</h1>
           <p>Latest published version: <strong>${{ steps.ver.outputs.deb_ver }}</strong></p>
-          <h2>One-time setup for existing Ajai core installs</h2>
+          <h2>One-time setup for existing AjaiCore installs</h2>
           <pre style="background:#0d1321;color:#e5eefc;padding:14px;border-radius:8px;overflow:auto;">sudo mkdir -p /etc/apt/keyrings && sudo curl -fsSL https://bajai7457-ux.github.io/on-my-own/on-your-own-archive-keyring.gpg -o /etc/apt/keyrings/on-your-own-archive-keyring.gpg && sudo curl -fsSL https://bajai7457-ux.github.io/on-my-own/on-your-own.sources -o /etc/apt/sources.list.d/on-your-own.sources && sudo apt update && sudo apt install -y on-your-own-meta</pre>
           <h2>Regular updates</h2>
           <pre style="background:#0d1321;color:#e5eefc;padding:14px;border-radius:8px;">sudo apt update &amp;&amp; sudo apt upgrade</pre>
@@ -141,7 +141,7 @@ jobs:
           if git diff --cached --quiet; then
             echo "No changes to publish."
           else
-            git commit -m "apt: publish Ajai core ${{ steps.ver.outputs.deb_ver }}"
+            git commit -m "apt: publish AjaiCore ${{ steps.ver.outputs.deb_ver }}"
             git push origin gh-pages
           fi
 

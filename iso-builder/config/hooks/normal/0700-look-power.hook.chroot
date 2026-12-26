@@ -1,6 +1,6 @@
 #!/bin/sh
 set -e
-echo "I: [Ajai core] Enabling power-profiles-daemon and installing WhiteSur GTK themes..."
+echo "I: [AjaiCore] Enabling power-profiles-daemon and installing WhiteSur GTK themes..."
 systemctl enable power-profiles-daemon
 for tool in sudo sassc glib-compile-resources xmllint; do
     command -v "$tool" || { echo "E: Missing required tool: $tool" >&2; exit 1; }
@@ -31,4 +31,4 @@ gtk-icon-theme-name=Papirus-Dark
 EOF
 fi
 chmod -R a+rX /etc/skel/.config/gtk-3.0 /etc/skel/.config/gtk-4.0 /usr/share/themes/WhiteSur-Dark /usr/share/themes/WhiteSur-Light
-echo "I: [Ajai core] WhiteSur themes & GTK defaults installed cleanly."
+echo "I: [AjaiCore] WhiteSur themes & GTK defaults installed cleanly."

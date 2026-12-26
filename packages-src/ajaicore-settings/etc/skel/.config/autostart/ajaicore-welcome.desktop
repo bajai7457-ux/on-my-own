@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=AjaiCore Welcome
+Comment=Launch Welcome App on first login unless disabled
+Exec=env OYO_AUTOSTART=1 /usr/local/bin/ajaicore-welcome
+Icon=ajaicore
+Terminal=false
+X-GNOME-Autostart-enabled=true

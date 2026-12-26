@@ -1,12 +1,12 @@
 label live-@FLAVOUR@
-	menu label ^Ajai core Live (@FLAVOUR@)
+	menu label ^AjaiCore Live (@FLAVOUR@)
 	menu default
 	linux @LINUX@
 	initrd @INITRD@
 	append @APPEND_LIVE@
 
 label live-@FLAVOUR@-failsafe
-	menu label Ajai core Live (@FLAVOUR@ fail-safe mode)
+	menu label AjaiCore Live (@FLAVOUR@ fail-safe mode)
 	linux @LINUX@
 	initrd @INITRD@
 	append @APPEND_LIVE_FAILSAFE@

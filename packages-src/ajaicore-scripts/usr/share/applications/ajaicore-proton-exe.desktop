@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=Proton (AjaiCore)
+GenericName=Windows Application Launcher
+Comment=Run Windows .exe files directly using umu-launcher and Proton
+Exec=/usr/local/bin/ajaicore-run-exe %f
+Icon=ajaicore
+Terminal=false
+Categories=Game;Utility;
+MimeType=application/x-ms-dos-executable;application/vnd.microsoft.portable-executable;application/x-msdownload;application/x-dosexec;
+StartupNotify=true
+NoDisplay=false

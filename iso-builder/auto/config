@@ -18,8 +18,8 @@ lb config noauto \
   --memtest none \
   --win32-loader false \
   --chroot-squashfs-compression-type xz \
-  --iso-application "Ajai core" \
-  --iso-publisher "Ajai core Project" \
-  --iso-volume "AJAI_CORE_1_7" \
-  --bootappend-live "boot=live components nox11autologin quiet splash locales=en_US.UTF-8 keyboard-layouts=us hostname=on-your-own username=user" \
+  --iso-application "AjaiCore" \
+  --iso-publisher "AjaiCore Project" \
+  --iso-volume "AJAICORE_1_7" \
+  --bootappend-live "boot=live components nox11autologin quiet splash locales=en_US.UTF-8 keyboard-layouts=us hostname=ajaicore username=user" \
   "${@}"
