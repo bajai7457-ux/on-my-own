@@ -84,9 +84,9 @@ jobs:
               log "CAL_EXITED_AT_$i"
               break
             fi
-            if grep -qiE "Installation finished|All done|finished.*Successfully" /tmp/cal_full.log 2>/dev/null; then
+            if grep -qE "calamares-sources-final|umount.*\( 39 / 39 \)|All done|Starting ViewStep \"finished\"" /tmp/cal_full.log 2>/dev/null; then
               log "CAL_LOG_DONE_AT_$i"
-              sleep 8
+              sleep 12
               break
             fi
             if [ "$i" -eq 4 ]; then
@@ -418,9 +418,9 @@ jobs:
               log "CAL_EXITED_AT_$i"
               break
             fi
-            if grep -qiE "Installation finished|All done|finished.*Successfully" /tmp/cal_full.log 2>/dev/null; then
+            if grep -qE "calamares-sources-final|umount.*\( 39 / 39 \)|All done|Starting ViewStep \"finished\"" /tmp/cal_full.log 2>/dev/null; then
               log "CAL_LOG_DONE_AT_$i"
-              sleep 8
+              sleep 12
               break
             fi
             if [ "$i" -eq 4 ]; then
@@ -599,8 +599,8 @@ jobs:
                 $CTL type 'oyo-bios-offline'; $CTL key tab; $CTL type 'installpass'; $CTL key tab
                 $CTL type 'installpass'; sleep 1; $CTL key alt-n; sleep 3
                 $CTL dump "$OUT/b_cal_06_summary.ppm"
-                $CTL click 1375 900; sleep 2.0; $CTL key alt-i; sleep 1.5
-                $CTL click 1090 560; sleep 2.0; $CTL click 1020 560; sleep 2.0
+                $CTL click 1375 805; sleep 1.5; $CTL key alt-i; sleep 1.5
+                $CTL click 1078 606; sleep 1.0; $CTL key alt-n; sleep 1.5; $CTL click 1078 606; sleep 1.0
               fi
               if grep -q "SNAP|cal_progress_early" "$SERIAL_A" && ! echo "$SEEN" | grep -q ":prog:"; then
                 SEEN="${SEEN}:prog:"
