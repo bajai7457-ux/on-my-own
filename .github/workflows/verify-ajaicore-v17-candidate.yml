@@ -95,8 +95,8 @@ jobs:
           sudo grep -q 'ID=ajaicore' iso-builder/chroot/etc/os-release
           sudo grep -q 'ID_LIKE=debian' iso-builder/chroot/etc/os-release
           sudo grep -q 'VERSION_ID="1.7.0"' iso-builder/chroot/etc/os-release
-          echo "HOSTNAME=$(sudo cat iso-builder/chroot/etc/hostname)"
-          test "$(sudo cat iso-builder/chroot/etc/hostname | tr -d '[:space:]')" = "ajaicore"
+          echo "CHROOT_HOSTNAME=$(sudo cat iso-builder/chroot/etc/hostname) (reset by lb chroot_hostname remove; set at boot via hostname=ajaicore)"
+          sudo grep -q "hostname=ajaicore" iso-builder/binary/boot/grub/grub.cfg
 
           echo "=== Compatibility symlinks check ==="
           for sym in /usr/local/bin/oyo-run-exe /usr/local/bin/oyo-windows-apps /usr/local/bin/oyo-manage-desktop /usr/bin/ajaicore-manage-desktop /usr/bin/oyo-manage-desktop /usr/local/sbin/oyo-apply-branding; do
