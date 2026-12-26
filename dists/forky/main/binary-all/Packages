@@ -94,6 +94,22 @@ Homepage: https://github.com/bajai7457-ux/on-my-own
 Description: Signed APT archive keyring and repository for On Your Own
  Installs the public GPG archive signing key and deb822 APT source for On Your Own updates on GitHub Pages.
 
+Package: on-your-own-archive-keyring
+Version: 1.7.0-1
+Architecture: all
+Maintainer: Ajai core Project <archive@on-your-own.invalid>
+Depends: apt (>= 2.0)
+Filename: pool/main/o/on-your-own-archive-keyring/on-your-own-archive-keyring_1.7.0-1_all.deb
+Size: 3784
+MD5sum: 498845d3389f18a330dfb28dedc15910
+SHA1: 6f4e2fbb1b8b587128204469203e423cfbc12b84
+SHA256: d516d6ee9328f20452a37cc6eb965f9b60e1ddadc8acd0629c842ba127b41b57
+Section: admin
+Priority: optional
+Homepage: https://github.com/bajai7457-ux/on-my-own
+Description: Signed APT archive keyring and repository for Ajai core
+ Installs the public GPG archive signing key and deb822 APT source for Ajai core updates on GitHub Pages.
+
 Package: on-your-own-branding
 Version: 1.5.9-1
 Architecture: all
@@ -189,6 +205,22 @@ Priority: optional
 Homepage: https://github.com/bajai7457-ux/on-my-own
 Description: OS branding, wallpapers, icons, Plymouth, and Calamares theme for On Your Own
  Provides On Your Own logos, wallpapers, Plymouth splash, Calamares theme, and /usr/local/sbin/oyo-apply-branding (persisted across base-files upgrades).
+
+Package: on-your-own-branding
+Version: 1.7.0-1
+Architecture: all
+Maintainer: Ajai core Project <archive@on-your-own.invalid>
+Depends: base-files
+Filename: pool/main/o/on-your-own-branding/on-your-own-branding_1.7.0-1_all.deb
+Size: 1442458
+MD5sum: 6f1ac6ae1ba2ab65fce5d4023d6d18f3
+SHA1: 32639e6e78f8d0764e23f5071739eb3941823d17
+SHA256: 28379c84cdd6adc513369988c4d7dd60f58497434342971dc9233a4f18eb08f1
+Section: admin
+Priority: optional
+Homepage: https://github.com/bajai7457-ux/on-my-own
+Description: OS branding, wallpapers, icons, Plymouth, and Calamares theme for Ajai core
+ Provides Ajai core logos, wallpapers, Plymouth splash, Calamares theme, and /usr/local/sbin/oyo-apply-branding (persisted across base-files upgrades).
 
 Package: on-your-own-meta
 Version: 1.5.9-1
@@ -286,6 +318,22 @@ Homepage: https://github.com/bajai7457-ux/on-my-own
 Description: On Your Own Linux distribution packages (meta package)
  Keeps all On Your Own scripts, default settings, branding, and APT archive keyring synchronized and updated via apt.
 
+Package: on-your-own-meta
+Version: 1.7.0-1
+Architecture: all
+Maintainer: Ajai core Project <archive@on-your-own.invalid>
+Depends: on-your-own-archive-keyring (= 1.7.0-1), on-your-own-scripts (= 1.7.0-1), on-your-own-settings (= 1.7.0-1), on-your-own-branding (= 1.7.0-1)
+Filename: pool/main/o/on-your-own-meta/on-your-own-meta_1.7.0-1_all.deb
+Size: 678
+MD5sum: 06324729ff912c2ef2585c05e7241330
+SHA1: 5051f3bbd68cdfb3f3e984b1b23ccc06363e51fb
+SHA256: 0ddff16482879e619d3a20cb5c8f0021cca6ade366bada5ada50e5d237b5ef18
+Section: metapackages
+Priority: optional
+Homepage: https://github.com/bajai7457-ux/on-my-own
+Description: Ajai core Linux distribution packages (meta package)
+ Keeps all Ajai core scripts, default settings, branding, and APT archive keyring synchronized and updated via apt.
+
 Package: on-your-own-scripts
 Version: 1.5.9-1
 Architecture: all
@@ -382,6 +430,22 @@ Homepage: https://github.com/bajai7457-ux/on-my-own
 Description: Helper scripts, Welcome app, and Proton Windows integration for On Your Own
  Provides oyo-run-exe, oyo-windows-apps, the Welcome app, GPU/NVIDIA helpers, desktop manager, VLC launcher, and offline installer readiness check. Never modifies files under /home.
 
+Package: on-your-own-scripts
+Version: 1.7.0-1
+Architecture: all
+Maintainer: Ajai core Project <archive@on-your-own.invalid>
+Depends: python3, python3-gi, gir1.2-gtk-3.0, desktop-file-utils, libnotify-bin, curl
+Filename: pool/main/o/on-your-own-scripts/on-your-own-scripts_1.7.0-1_all.deb
+Size: 33952
+MD5sum: 1631bc6248e1350de265be4471c50ec3
+SHA1: db5b2daffdaeb0f9c629a6796a6c5cb3a68a761a
+SHA256: 947a04e734337eda4153e18505a79b462193f218724f2a51965899ddf8e9fee9
+Section: admin
+Priority: optional
+Homepage: https://github.com/bajai7457-ux/on-my-own
+Description: Helper scripts, Welcome app, and Proton Windows integration for Ajai core
+ Provides oyo-run-exe, oyo-windows-apps, the Welcome app, GPU/NVIDIA helpers, desktop manager, VLC launcher, and offline installer readiness check. Never modifies files under /home.
+
 Package: on-your-own-settings
 Version: 1.5.9-1
 Architecture: all
@@ -476,5 +540,21 @@ Section: admin
 Priority: optional
 Homepage: https://github.com/bajai7457-ux/on-my-own
 Description: Default desktop and system settings for On Your Own (COSMIC)
+ Provides /etc/skel defaults (including Super tap for App Library and Super+Space for Launcher), GTK defaults, and system drop-ins. All /etc files are conffiles and upgrades never overwrite user settings in /home.
+
+Package: on-your-own-settings
+Version: 1.7.0-1
+Architecture: all
+Maintainer: Ajai core Project <archive@on-your-own.invalid>
+Depends: on-your-own-scripts (>= 1.7.0-1)
+Filename: pool/main/o/on-your-own-settings/on-your-own-settings_1.7.0-1_all.deb
+Size: 3962
+MD5sum: 4e685b7fc5447c34a74bbb96a1afcfeb
+SHA1: 7872861a713c6fded2a2340a1479d58a6de06c4e
+SHA256: b2c72fc136c0aeccea3c4f829b66039b0eca70cfe8385b201cb2354081aee6d8
+Section: admin
+Priority: optional
+Homepage: https://github.com/bajai7457-ux/on-my-own
+Description: Default desktop and system settings for Ajai core (COSMIC)
  Provides /etc/skel defaults (including Super tap for App Library and Super+Space for Launcher), GTK defaults, and system drop-ins. All /etc files are conffiles and upgrades never overwrite user settings in /home.
 
