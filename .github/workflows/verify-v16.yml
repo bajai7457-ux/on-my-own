@@ -52,15 +52,15 @@ jobs:
             echo "# ADMIN_CONFFILE_SENTINEL" >> /etc/skel/.config/gtk-3.0/settings.ini
             chown -R testuser:testuser /home/testuser
 
-            echo "=== Step 5: Upgrade 1.5.9-1 -> 1.6.0-1 via apt-get upgrade ==="
+            echo "=== Step 5: Upgrade 1.5.9-1 -> 1.6.1-1 via apt-get upgrade ==="
             apt-get update
             apt-get upgrade -y -o Dpkg::Options::="--force-confold"
 
             echo "=== Step 6: Verify upgrade succeeded AND settings were NOT overwritten ==="
             for pkg in on-your-own-archive-keyring on-your-own-scripts on-your-own-settings on-your-own-branding on-your-own-meta; do
-              dpkg-query -W -f="\${Package} \${Version} \${Status}\n" "$pkg" | tee /dev/stderr | grep -q "1.6.0-1 install ok installed"
+              dpkg-query -W -f="\${Package} \${Version} \${Status}\n" "$pkg" | tee /dev/stderr | grep -q "1.6.1-1 install ok installed"
             done
-            grep -q "VERSION_ID=\"1.6.0\"" /etc/os-release
+            grep -q "VERSION_ID=\"1.6.1\"" /etc/os-release
             cat /etc/os-release
             grep -q "USER_CUSTOM_SENTINEL" /home/testuser/.config/cosmic/com.system76.CosmicSettings.Shortcuts/v1/custom
             grep -q "USER_GTK_SENTINEL" /home/testuser/.config/gtk-3.0/settings.ini
@@ -123,6 +123,9 @@ jobs:
             cat /home/testnew/.config/cosmic/com.system76.CosmicSettings.Shortcuts/v1/custom 2>&1 || true
             echo '--- apt-get update check (only On Your Own repo) ---'
             apt-get update -o Dir::Etc::sourcelist=/etc/apt/sources.list.d/on-your-own.sources -o Dir::Etc::sourceparts=- 2>&1 || true
+            echo '--- live apt-get upgrade 1.6.0-1 -> 1.6.1-1 ---'
+            DEBIAN_FRONTEND=noninteractive apt-get install -y --only-upgrade -o Dir::Etc::sourcelist=/etc/apt/sources.list.d/on-your-own.sources -o Dir::Etc::sourceparts=- -o Dpkg::Options::="--force-confold" on-your-own-archive-keyring on-your-own-scripts on-your-own-settings on-your-own-branding on-your-own-meta 2>&1 || true
+            grep '^VERSION_ID=' /etc/os-release || true
           } > /dev/ttyS0"
 
           # Real Windows installer test via Proton (umu-run): 7-Zip x64 silent install (/S)
@@ -135,6 +138,22 @@ jobs:
             echo "Running oyo-run-exe on 7z2409-x64.exe /S ..." >> /tmp/win_test.log
             timeout 480 /usr/local/bin/oyo-run-exe "$HOME/Downloads/7z2409-x64.exe" /S >> /tmp/win_test.log 2>&1
             INST_RC=$?
+            # If the shared GitHub Actions runner IP hit GitHub API rate-limit during umu-run's lookup,
+            # retry once with an explicit UMU-Proton tarball installed in compatibilitytools.d and log clearly.
+            if [ "$INST_RC" -ne 0 ]; then
+              log "WIN_INST_FIRST_TRY_RC=$INST_RC"
+              mkdir -p "$HOME/.local/share/Steam/compatibilitytools.d"
+              if [ -z "$(ls -A "$HOME/.local/share/Steam/compatibilitytools.d" 2>/dev/null || true)" ]; then
+                log "PREFETCH_UMU_PROTON_FALLBACK"
+                curl -fsSL "https://github.com/Open-Wine-Components/umu-proton/releases/download/UMU-Proton-11.0-2e/UMU-Proton-11.0-2e-x86_64.tar.gz" \
+                  | tar -xz -C "$HOME/.local/share/Steam/compatibilitytools.d" >> /tmp/win_test.log 2>&1 || true
+              fi
+              PFX_PATH="$(ls -d "$HOME/.local/share/Steam/compatibilitytools.d"/UMU-Proton* 2>/dev/null | head -n 1 || true)"
+              if [ -n "$PFX_PATH" ]; then
+                OYO_PROTONPATH="$PFX_PATH" timeout 360 /usr/local/bin/oyo-run-exe "$HOME/Downloads/7z2409-x64.exe" /S >> /tmp/win_test.log 2>&1
+                INST_RC=$?
+              fi
+            fi
             log "WIN_INST_RC=$INST_RC"
 
             sudo sh -c "{
@@ -149,17 +168,16 @@ jobs:
               ls -lh /home/user/.local/share/icons/hicolor/256x256/apps/oyo-win-* 2>&1 || true
               file /home/user/.local/share/icons/hicolor/256x256/apps/oyo-win-* 2>&1 || true
               echo '--- exe-launcher log tail ---'
-              tail -n 30 /home/user/.local/state/on-your-own/exe-launcher/*.log 2>&1 || true
+              tail -n 35 /home/user/.local/state/on-your-own/exe-launcher/*.log 2>&1 || true
               echo '--- Start Menu .lnk files created inside prefix ---'
               find /home/user/.local/share/oyo-exe-prefixes -iname '*.lnk' 2>&1 || true
             } > /dev/ttyS0"
 
             APP_ID="$(/usr/local/bin/oyo-windows-apps list --json | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d[0]["id"] if d else "")' 2>/dev/null || true)"
             if [ -n "$APP_ID" ]; then
-              # Screenshot App Library showing the installed Windows app with its name & icon
+              log "WIN_APP_REGISTERED=$APP_ID"
               log "SNAP|applib_with_winapp"
               sleep 6
-              # Dry-run verify launching via the exact .desktop Exec= command preserves the SAME prefix
               DESKTOP_FILE="$(ls /home/user/.local/share/applications/oyo-win-*.desktop | head -n 1)"
               APP_PFX="$(grep '^X-OYO-Prefix=' "$DESKTOP_FILE" | cut -d= -f2-)"
               APP_EXE="$(/usr/local/bin/oyo-windows-apps list --json | python3 -c 'import json,sys; print(json.load(sys.stdin)[0]["target_exe"])')"
@@ -170,7 +188,6 @@ jobs:
                 echo \"EXPECTED_PREFIX=$APP_PFX\"
               } > /dev/ttyS0"
 
-              # Now uninstall and verify clean removal!
               UNINST_OUT="$(/usr/local/bin/oyo-windows-apps uninstall "$APP_ID" 2>&1 || true)"
               sudo sh -c "{
                 echo '===WINDOWS_APP_AFTER_UNINSTALL==='

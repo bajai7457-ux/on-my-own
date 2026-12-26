@@ -22,7 +22,9 @@ LOGO=on-your-own
 EOF
 
 mkdir -p /usr/lib
-cp /etc/os-release /usr/lib/os-release
+if [ ! /etc/os-release -ef /usr/lib/os-release ]; then
+    cp /etc/os-release /usr/lib/os-release
+fi
 
 cat <<EOF > /etc/issue
 On Your Own ${VER} (forky) \n \l

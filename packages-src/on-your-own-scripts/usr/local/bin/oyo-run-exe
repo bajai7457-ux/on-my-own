@@ -179,6 +179,12 @@ fi
 umu-run "$EXE_PATH" "$@" >> "$LOG_FILE" 2>&1
 RC=$?
 
+# umu-launcher 1.4.4 can print FileNotFoundError (e.g., empty PROTONPATH / GitHub API failure)
+# and still exit 0; detect that explicitly so failures are never silent.
+if [ "$RC" -eq 0 ] && grep -qE "^(ERROR: Environment variable not set|FileNotFoundError: Environment variable not set)" "$LOG_FILE" 2>/dev/null; then
+    RC=1
+fi
+
 if [ "$RC" -ne 0 ]; then
     [ -n "$SNAP_FILE" ] && rm -f "$SNAP_FILE"
     echo "ERROR: umu-run exited with status $RC" >> "$LOG_FILE"
