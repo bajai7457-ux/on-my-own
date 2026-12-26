@@ -30,6 +30,22 @@ Homepage: https://github.com/bajai7457-ux/on-my-own
 Description: Signed APT archive keyring and repository for On Your Own
  Installs the public GPG archive signing key and deb822 APT source for On Your Own updates on GitHub Pages.
 
+Package: on-your-own-archive-keyring
+Version: 1.6.1-1
+Architecture: all
+Maintainer: On Your Own Project <archive@on-your-own.invalid>
+Depends: apt (>= 2.0)
+Filename: pool/main/o/on-your-own-archive-keyring/on-your-own-archive-keyring_1.6.1-1_all.deb
+Size: 3786
+MD5sum: 88c1a7bcf5a838e9bbb435133259fca1
+SHA1: a8ada564927af27f78ecf80fca796c79b53db7c0
+SHA256: cae2fc19e9c876e1a39b6270120406741e480523bc16129ba7be02f70a6dac18
+Section: admin
+Priority: optional
+Homepage: https://github.com/bajai7457-ux/on-my-own
+Description: Signed APT archive keyring and repository for On Your Own
+ Installs the public GPG archive signing key and deb822 APT source for On Your Own updates on GitHub Pages.
+
 Package: on-your-own-branding
 Version: 1.5.9-1
 Architecture: all
@@ -56,6 +72,22 @@ Size: 1422008
 MD5sum: 1a9003af7e1d9559f72a9cee1b258252
 SHA1: d547002efd3f071638bc0a3f0ba9d971a6931e05
 SHA256: fdf672354f0b4098414f698d086ae7c1b883f1f23e761767b7f8d3b7b27dbe67
+Section: admin
+Priority: optional
+Homepage: https://github.com/bajai7457-ux/on-my-own
+Description: OS branding, wallpapers, icons, Plymouth, and Calamares theme for On Your Own
+ Provides On Your Own logos, wallpapers, Plymouth splash, Calamares theme, and /usr/local/sbin/oyo-apply-branding (persisted across base-files upgrades).
+
+Package: on-your-own-branding
+Version: 1.6.1-1
+Architecture: all
+Maintainer: On Your Own Project <archive@on-your-own.invalid>
+Depends: base-files
+Filename: pool/main/o/on-your-own-branding/on-your-own-branding_1.6.1-1_all.deb
+Size: 1422024
+MD5sum: bdd390313b36e81607f5ff231b4ea4eb
+SHA1: 0bc3f474e6a89ce4a285f5397ac3218f2b6f9efe
+SHA256: 727cdaa15bdfc679f80f6bb4f954a4e0275f426987fb34dc861ac9845c003ede
 Section: admin
 Priority: optional
 Homepage: https://github.com/bajai7457-ux/on-my-own
@@ -94,6 +126,22 @@ Homepage: https://github.com/bajai7457-ux/on-my-own
 Description: On Your Own Linux distribution packages (meta package)
  Keeps all On Your Own scripts, default settings, branding, and APT archive keyring synchronized and updated via apt.
 
+Package: on-your-own-meta
+Version: 1.6.1-1
+Architecture: all
+Maintainer: On Your Own Project <archive@on-your-own.invalid>
+Depends: on-your-own-archive-keyring (= 1.6.1-1), on-your-own-scripts (= 1.6.1-1), on-your-own-settings (= 1.6.1-1), on-your-own-branding (= 1.6.1-1)
+Filename: pool/main/o/on-your-own-meta/on-your-own-meta_1.6.1-1_all.deb
+Size: 680
+MD5sum: 87204e8e45bcdfb3862fa5367e04dfaf
+SHA1: 96025a440c4c74e7d7ca8fc89a7bb9ec17e6fc8f
+SHA256: 9eb5657754fe5314a72e64b2de0b30539055f619e7e433d21d5584f938b77a03
+Section: metapackages
+Priority: optional
+Homepage: https://github.com/bajai7457-ux/on-my-own
+Description: On Your Own Linux distribution packages (meta package)
+ Keeps all On Your Own scripts, default settings, branding, and APT archive keyring synchronized and updated via apt.
+
 Package: on-your-own-scripts
 Version: 1.5.9-1
 Architecture: all
@@ -126,6 +174,22 @@ Homepage: https://github.com/bajai7457-ux/on-my-own
 Description: Helper scripts, Welcome app, and Proton Windows integration for On Your Own
  Provides oyo-run-exe, oyo-windows-apps, the Welcome app, GPU/NVIDIA helpers, desktop manager, VLC launcher, and offline installer readiness check. Never modifies files under /home.
 
+Package: on-your-own-scripts
+Version: 1.6.1-1
+Architecture: all
+Maintainer: On Your Own Project <archive@on-your-own.invalid>
+Depends: python3, python3-gi, gir1.2-gtk-3.0, desktop-file-utils, libnotify-bin
+Filename: pool/main/o/on-your-own-scripts/on-your-own-scripts_1.6.1-1_all.deb
+Size: 27944
+MD5sum: 19299dd2b09a7e59e18a110b1c6eb8b4
+SHA1: 0df6c3cb2fc0a32e796025fce8ba4d9e1f3652eb
+SHA256: afda14da271f71cd8f3324e4c99279f81e9ee492ee15931b1ead17538c413a6f
+Section: admin
+Priority: optional
+Homepage: https://github.com/bajai7457-ux/on-my-own
+Description: Helper scripts, Welcome app, and Proton Windows integration for On Your Own
+ Provides oyo-run-exe, oyo-windows-apps, the Welcome app, GPU/NVIDIA helpers, desktop manager, VLC launcher, and offline installer readiness check. Never modifies files under /home.
+
 Package: on-your-own-settings
 Version: 1.5.9-1
 Architecture: all
@@ -152,6 +216,22 @@ Size: 3962
 MD5sum: 7e5befbef0e5072a19d05015418dbd33
 SHA1: b303a67146ae8f2b64e56bac2eb4adef62241dc9
 SHA256: 9bf56601515baac48ac78ff31bb1f3eeb29bb1d26c08996249b964444995c214
+Section: admin
+Priority: optional
+Homepage: https://github.com/bajai7457-ux/on-my-own
+Description: Default desktop and system settings for On Your Own (COSMIC)
+ Provides /etc/skel defaults (including Super tap for App Library and Super+Space for Launcher), GTK defaults, and system drop-ins. All /etc files are conffiles and upgrades never overwrite user settings in /home.
+
+Package: on-your-own-settings
+Version: 1.6.1-1
+Architecture: all
+Maintainer: On Your Own Project <archive@on-your-own.invalid>
+Depends: on-your-own-scripts (>= 1.6.1-1)
+Filename: pool/main/o/on-your-own-settings/on-your-own-settings_1.6.1-1_all.deb
+Size: 3960
+MD5sum: 10262a9b3f7ddd2ceb0422f27267daf3
+SHA1: 774f7718b6d7d3a83a9e8bdf2af1cf0992f8b275
+SHA256: e250363bae46e96b84f702ad7e65cce7a20c7604e5b730bb5a775f60a7db256c
 Section: admin
 Priority: optional
 Homepage: https://github.com/bajai7457-ux/on-my-own
