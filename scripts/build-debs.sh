@@ -103,6 +103,8 @@ build_pkg \
     "Provides oyo-run-exe, oyo-windows-apps, the Welcome app, GPU/NVIDIA helpers, desktop manager, VLC launcher, and offline installer readiness check. Never modifies files under /home." \
     '#!/bin/sh
 set -e
+ln -sf /usr/local/bin/oyo-manage-desktop /usr/bin/oyo-manage-desktop
+ln -sf /usr/local/bin/oyo-switch-desktop /usr/bin/oyo-switch-desktop
 if command -v update-desktop-database >/dev/null 2>&1; then
     update-desktop-database -q /usr/share/applications || true
 fi
