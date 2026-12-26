@@ -1,0 +1,171 @@
+#!/bin/sh
+set -e
+
+echo "I: [On Your Own] Building offline bootloader APT repository (UEFI + BIOS) on ISO root..."
+echo "I: [On Your Own] pwd=$(pwd)"
+
+if [ -d binary/live ]; then
+    REPO_DIR="binary/oyo-apt"
+elif [ -d live ]; then
+    REPO_DIR="oyo-apt"
+else
+    REPO_DIR="binary/oyo-apt"
+fi
+
+rm -rf "$REPO_DIR"
+mkdir -p "$REPO_DIR"
+
+python3 - "$REPO_DIR" <<'PYEOF'
+import gzip
+import hashlib
+import os
+import sys
+import urllib.request
+from datetime import datetime, timezone
+
+repo_dir = sys.argv[1]
+mirror = "http://deb.debian.org/debian"
+index_url = f"{mirror}/dists/forky/main/binary-amd64/Packages.gz"
+
+print(f"I: [On Your Own] Fetching index: {index_url}")
+raw_gz = urllib.request.urlopen(index_url, timeout=60).read()
+data = gzip.decompress(raw_gz).decode("utf-8", "replace")
+
+pkgs = {}
+provides = {}
+for stanza in data.strip().split("\n\n"):
+    rec = {}
+    for line in stanza.splitlines():
+        if ": " in line and not line[0].isspace():
+            k, v = line.split(": ", 1)
+            rec[k] = v
+    name = rec.get("Package")
+    if name:
+        pkgs[name] = rec
+        if "Provides" in rec:
+            for item in rec["Provides"].split(","):
+                pv = item.strip().split()[0].split(":")[0]
+                provides.setdefault(pv, []).append(name)
+
+# Requested UEFI + BIOS bootloader seeds and core helpers
+seeds = [
+    "grub-efi",
+    "grub-efi-amd64",
+    "grub-efi-amd64-bin",
+    "grub-efi-amd64-signed",
+    "grub-efi-amd64-unsigned",
+    "shim-signed",
+    "shim-signed-common",
+    "shim-unsigned",
+    "shim-helpers-amd64-signed",
+    "efibootmgr",
+    "grub-pc",
+    "grub-pc-bin",
+    "grub2-common",
+    "grub-common",
+]
+
+for s in seeds:
+    if s not in pkgs:
+        raise SystemExit(f"E: Required bootloader package missing from forky/main amd64: {s}")
+
+def parse_deps(expr):
+    out = []
+    if not expr:
+        return out
+    for group in expr.split(","):
+        alts = [a.strip().split()[0].split(":")[0] for a in group.split("|") if a.strip()]
+        if alts:
+            out.append(alts)
+    return out
+
+seen = set()
+queue = list(seeds)
+while queue:
+    name = queue.pop(0)
+    if name in seen:
+        continue
+    if name not in pkgs:
+        if name in provides:
+            chosen = provides[name][0]
+            if chosen not in seen:
+                queue.append(chosen)
+        else:
+            print(f"W: [On Your Own] Unresolved virtual/missing dep: {name}")
+        continue
+    seen.add(name)
+    r = pkgs[name]
+    for field in ("Pre-Depends", "Depends"):
+        for alts in parse_deps(r.get(field, "")):
+            if any(a in seen for a in alts):
+                continue
+            picked = None
+            for a in alts:
+                if a in pkgs:
+                    picked = a
+                    break
+            if not picked:
+                for a in alts:
+                    if a in provides:
+                        picked = provides[a][0]
+                        break
+            if picked:
+                queue.append(picked)
+
+total_bytes = 0
+for name in sorted(seen):
+    r = pkgs[name]
+    rel = r["Filename"]
+    expected_sha256 = r["SHA256"]
+    dest = os.path.join(repo_dir, os.path.basename(rel))
+    url = f"{mirror}/{rel}"
+    for attempt in range(3):
+        try:
+            blob = urllib.request.urlopen(url, timeout=60).read()
+            break
+        except Exception as exc:
+            if attempt == 2:
+                raise SystemExit(f"E: Failed downloading {url}: {exc}")
+    actual_sha256 = hashlib.sha256(blob).hexdigest()
+    if actual_sha256 != expected_sha256:
+        raise SystemExit(f"E: SHA256 mismatch for {name}: expected {expected_sha256}, got {actual_sha256}")
+    with open(dest, "wb") as f:
+        f.write(blob)
+    total_bytes += len(blob)
+
+print(f"I: [On Your Own] Downloaded {len(seen)} .deb packages ({total_bytes} bytes, {total_bytes/1048576:.2f} MiB) into {repo_dir}")
+PYEOF
+
+(
+    cd "$REPO_DIR"
+    dpkg-scanpackages --multiversion . /dev/null > Packages
+    gzip -9kf Packages
+    python3 - <<'PYEOF'
+import hashlib, os
+from datetime import datetime, timezone
+
+files = ["Packages", "Packages.gz"]
+lines = [
+    "Origin: On Your Own",
+    "Label: On Your Own Offline Bootloader Repository",
+    "Suite: forky",
+    "Codename: forky",
+    "Architectures: amd64",
+    f"Date: {datetime.now(timezone.utc).strftime('%a, %d %b %Y %H:%M:%S UTC')}",
+    "Description: Local offline UEFI (grub-efi, shim-signed, efibootmgr) and BIOS (grub-pc) bootloader packages",
+]
+for alg, label in (("md5", "MD5Sum"), ("sha256", "SHA256")):
+    lines.append(f"{label}:")
+    for fn in files:
+        raw = open(fn, "rb").read()
+        h = getattr(hashlib, alg)(raw).hexdigest()
+        lines.append(f" {h} {len(raw):16d} {fn}")
+with open("Release", "w", encoding="utf-8") as f:
+    f.write("\n".join(lines) + "\n")
+PYEOF
+)
+
+chmod -R a+rX "$REPO_DIR"
+echo "I: [On Your Own] Offline bootloader APT repo ready at $REPO_DIR:"
+ls -lh "$REPO_DIR/Packages" "$REPO_DIR/Packages.gz" "$REPO_DIR/Release"
+echo "I: [On Your Own] Package count: $(find "$REPO_DIR" -maxdepth 1 -name '*.deb' | wc -l), total size: $(du -sh "$REPO_DIR" | awk '{print $1}')"

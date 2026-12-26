@@ -1,0 +1,667 @@
+name: Verify On Your Own v1.5.1 Offline Installation (UEFI & BIOS, -nic none)
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        required: false
+        default: "v1.5.1"
+
+permissions:
+  contents: read
+
+jobs:
+  verify-offline-uefi:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    steps:
+      - name: Free disk space & verify KVM
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          if [ -e /dev/kvm ]; then
+            echo "KVM=available" >> "$GITHUB_ENV"
+            sudo chmod 666 /dev/kvm
+          else
+            echo "KVM=unavailable" >> "$GITHUB_ENV"
+          fi
+
+      - name: Install QEMU, OVMF & ImageMagick
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq qemu-system-x86 ovmf imagemagick
+
+      - name: Download & recombine v1.5.1 ISO
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ inputs.release_tag || 'v1.5.1' }}
+        run: |
+          mkdir -p /tmp/v151u/dl /tmp/v151u/out /tmp/v151u/assets
+          gh release download "$TAG" -R "${{ github.repository }}" -D /tmp/v151u/dl --pattern "*.iso.*"
+          SHA_FILE=$(ls /tmp/v151u/dl/*.iso.sha256 | head -n1)
+          ISO_NAME=$(awk '{print $2}' "$SHA_FILE")
+          echo "ISO_NAME=$ISO_NAME" >> "$GITHUB_ENV"
+          cat /tmp/v151u/dl/${ISO_NAME}.part-* > "/tmp/v151u/${ISO_NAME}"
+          (cd /tmp/v151u && cp "$SHA_FILE" . && sha256sum -c "$(basename "$SHA_FILE")")
+          rm -rf /tmp/v151u/dl
+
+      - name: Prepare guest scripts, empty 35 GiB disk & QMP helper
+        run: |
+          cat <<'EOF' > /tmp/v151u/assets/run_offline_install.sh
+          #!/usr/bin/env bash
+          set -uo pipefail
+          log() { sudo sh -c "printf '\n%s\n' '$1' > /dev/ttyS0"; }
+
+          sudo sh -c "{
+            echo '===PRE_INSTALL_CHECKS_UEFI==='
+            echo -n 'BOOT_MODE='; [ -d /sys/firmware/efi/efivars ] && echo UEFI || echo BIOS
+            echo '--- ip link (must only show lo) ---'
+            ip -br link || true
+            echo '--- oyo-apt contents ---'
+            ls -lh /run/live/medium/oyo-apt/Packages.gz /run/live/medium/oyo-apt/Release 2>&1 || true
+            echo 'DEB_COUNT='\$(find /run/live/medium/oyo-apt -maxdepth 1 -name '*.deb' 2>/dev/null | wc -l)
+            echo '--- oyo-check-install-ready (normal offline) ---'
+            /usr/local/bin/oyo-check-install-ready --cli 2>&1
+            echo \"READY_OK_RC=\$?\"
+            echo '--- oyo-check-install-ready (missing repo + offline warning test) ---'
+            /usr/local/bin/oyo-check-install-ready --cli --repo-dir /nonexistent-oyo-apt 2>&1
+            echo \"READY_MISSING_RC=\$?\"
+            echo '--- oyo-check-install-ready (missing repo + skip-network) ---'
+            /usr/local/bin/oyo-check-install-ready --cli --repo-dir /nonexistent-oyo-apt --skip-network >/dev/null 2>&1
+            echo \"READY_SKIPNET_RC=\$?\"
+          } > /dev/ttyS0"
+
+          export QT_AUTO_SCREEN_SCALE_FACTOR=1
+          xhost +si:localuser:root >/dev/null 2>&1 || true
+          sudo mv /etc/fstab /etc/fstab.orig.calamares 2>/dev/null || true
+          sudo -E env DISPLAY="${DISPLAY:-:0}" WAYLAND_DISPLAY="${WAYLAND_DISPLAY:-wayland-1}" XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/1000}" \
+            calamares -d >/tmp/cal_full.log 2>&1 &
+          sleep 7
+          log "ACT|cal_drive"
+          sleep 50
+          for i in $(seq 1 95); do
+            if ! pgrep -x calamares >/dev/null 2>&1; then
+              log "CAL_EXITED_AT_$i"
+              break
+            fi
+            if grep -qiE "Installation finished|All done|finished.*Successfully" /tmp/cal_full.log 2>/dev/null; then
+              log "CAL_LOG_DONE_AT_$i"
+              sleep 8
+              break
+            fi
+            if [ "$i" -eq 4 ]; then
+              log "SNAP|cal_progress_early"
+            fi
+            sleep 10
+          done
+          sudo sh -c "{
+            echo '===CALAMARES_OFFLINE_UEFI_LOG_SUMMARY==='
+            grep -iE 'oyo-apt|offline|bootloader-config|grub-efi|shim-signed|efibootmgr|removable|fallback|sources-media|Installation finished|All done|ERROR|exit code|Failed to run' /tmp/cal_full.log | tail -n 120 || true
+            echo '===CAL_LOG_LAST_30==='
+            tail -n 30 /tmp/cal_full.log || true
+          } > /dev/ttyS0"
+          pkill -9 calamares 2>/dev/null || true
+          sleep 2
+          log "READY_REBOOT_UEFI"
+          sleep 2
+          sudo poweroff
+          EOF
+
+          cat <<'EOF' > /tmp/v151u/assets/verify_installed_uefi.sh
+          #!/usr/bin/env bash
+          set -uo pipefail
+          PASS="installpass"
+          SUDO() { echo "$PASS" | sudo -S -p '' "$@"; }
+          SUDO sh -c "{
+            echo '===INSTALLED_UEFI_VERIFICATION==='
+            cat /etc/os-release
+            echo -n 'BOOT_MODE='; [ -d /sys/firmware/efi/efivars ] && echo UEFI || echo BIOS
+            echo '--- ip link (must only show lo) ---'
+            ip -br link || true
+            echo '--- EFI files ---'
+            ls -la /boot/efi/EFI/BOOT/ /boot/efi/EFI/OnYourOwn/ /boot/efi/EFI/debian/ 2>&1 || true
+            echo '--- EFI/BOOT/grub.cfg ---'
+            cat /boot/efi/EFI/BOOT/grub.cfg 2>&1 || true
+            echo '--- Bootloader packages ---'
+            dpkg-query -W -f='\${Package} \${Version} \${Status}\n' grub-efi grub-efi-amd64 grub-efi-amd64-bin grub-efi-amd64-signed shim-signed efibootmgr 2>&1 || true
+            echo '--- Verify local repo list removed ---'
+            ls -la /etc/apt/sources.list.d/ 2>&1 || true
+            echo '--- v1.4/v1.5 regression spot-check ---'
+            dpkg-query -W -f='\${Package} \${Status}\n' power-profiles-daemon upower brave-browser steam-installer steam-devices gamemode mangohud 2>&1 || true
+            echo -n 'FIREFOX_PRESENT='; dpkg-query -W -f='\${Status}\n' firefox-esr 2>/dev/null | grep -q 'install ok installed' && echo YES || echo NO
+            echo -n 'DXVK_PRESENT='; dpkg-query -W -f='\${Status}\n' dxvk 2>/dev/null | grep -q 'install ok installed' && echo YES || echo NO
+            echo -n 'NVIDIA_DRIVER_PRESENT='; dpkg-query -W -f='\${Status}\n' nvidia-driver 2>/dev/null | grep -q 'install ok installed' && echo YES || echo NO
+            echo '--- power-profiles-daemon status ---'
+            systemctl is-active power-profiles-daemon 2>&1 || true
+            echo '===UEFI_OFFLINE_VERIFY_DONE==='
+          } > /dev/ttyS0"
+          sleep 2
+          SUDO poweroff
+          EOF
+
+          chmod 0755 /tmp/v151u/assets/*.sh
+          truncate -s 16M /tmp/v151u/assets.img
+          mkfs.ext4 -q -F -L oyov151u /tmp/v151u/assets.img
+          mkdir -p /tmp/v151u/mnt
+          sudo mount -o loop /tmp/v151u/assets.img /tmp/v151u/mnt
+          sudo cp /tmp/v151u/assets/*.sh /tmp/v151u/mnt/
+          sudo chmod 0755 /tmp/v151u/mnt/*.sh
+          sudo umount /tmp/v151u/mnt
+          qemu-img create -f qcow2 /tmp/v151u/uefi-target.qcow2 35G
+
+          cat <<'PYEOF' > /tmp/v151u/qctl.py
+          import json, socket, sys, time
+          MON, QMP = "/tmp/v151u/mon.sock", "/tmp/v151u/qmp.sock"
+          KEYMAP = {
+              " ": "spc", "\n": "ret", "-": "minus", "_": "shift-minus",
+              ".": "dot", "/": "slash", ":": "shift-semicolon", ";": "semicolon",
+              "=": "equal", ">": "shift-dot", "<": "shift-comma", "'": "apostrophe",
+              '"': "shift-apostrophe", ",": "comma", "\\": "backslash",
+              "|": "shift-backslash", "&": "shift-7", "$": "shift-4",
+              "~": "shift-grave_accent", "+": "shift-equal", "(": "shift-9",
+              ")": "shift-0", "[": "bracket_left", "]": "bracket_right",
+              "{": "shift-bracket_left", "}": "shift-bracket_right",
+              "!": "shift-1", "@": "shift-2", "#": "shift-3", "%": "shift-5",
+              "^": "shift-6", "*": "shift-8", "?": "shift-slash", "`": "grave_accent",
+          }
+          def mon_cmd(line, wait=0.12):
+              for _ in range(8):
+                  try:
+                      s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                      s.settimeout(10); s.connect(MON)
+                      try: s.recv(4096)
+                      except Exception: pass
+                      s.sendall((line + "\n").encode()); time.sleep(wait)
+                      try: s.recv(4096)
+                      except Exception: pass
+                      s.close(); return
+                  except Exception as e:
+                      last = e; time.sleep(0.4)
+              raise last
+          def qmp_send(ev):
+              s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+              s.settimeout(10); s.connect(QMP); f = s.makefile("rwb")
+              f.readline(); f.write(b'{"execute":"qmp_capabilities"}\n'); f.flush(); f.readline()
+              f.write((json.dumps({"execute":"input-send-event","arguments":{"events":ev}})+"\n").encode())
+              f.flush(); f.readline(); f.close(); s.close()
+          def qmp_click(x, y, button="left", w=1920, h=1080):
+              ax = int(round(x * 32767 / (w - 1))); ay = int(round(y * 32767 / (h - 1)))
+              qmp_send([{"type":"abs","data":{"axis":"x","value":ax}},{"type":"abs","data":{"axis":"y","value":ay}}])
+              time.sleep(0.15)
+              qmp_send([{"type":"btn","data":{"down":True,"button":button}}])
+              time.sleep(0.08)
+              qmp_send([{"type":"btn","data":{"down":False,"button":button}}])
+              time.sleep(0.15)
+          def type_str(text, delay=0.03):
+              for ch in text:
+                  if ch in KEYMAP: k = KEYMAP[ch]
+                  elif ch.isupper(): k = "shift-" + ch.lower()
+                  else: k = ch
+                  mon_cmd(f"sendkey {k}", wait=delay)
+          def ppm_info(path):
+              with open(path, "rb") as f: raw = f.read()
+              pos = 0; header = []
+              while len(header) < 3:
+                  nl = raw.index(b"\n", pos); tok = raw[pos:nl].strip(); pos = nl + 1
+                  if not tok.startswith(b"#"): header.append(tok)
+              w, h = map(int, header[1].split()); data = raw[pos:]
+              def px(x, y):
+                  i = (y * w + x) * 3; return (data[i], data[i+1], data[i+2])
+              uniq = set(); non_bg = 0; total = 0
+              for yy in range(40, h - 40, 80):
+                  for xx in range(40, w - 40, 120):
+                      p = px(xx, yy); uniq.add((p[0]//12, p[1]//12, p[2]//12)); total += 1
+                      if abs(p[0]-36)+abs(p[1]-36)+abs(p[2]-36) > 25: non_bg += 1
+              return w, h, px(120, 120), px(1800, 120), len(uniq), (non_bg / max(1, total))
+          mode = sys.argv[1]
+          if mode == "dump": mon_cmd(f"screendump {sys.argv[2]}", wait=0.7)
+          elif mode == "key": mon_cmd(f"sendkey {sys.argv[2]}", wait=0.25)
+          elif mode == "click": qmp_click(int(sys.argv[2]), int(sys.argv[3]))
+          elif mode == "type":
+              delay = float(sys.argv[4]) if len(sys.argv) > 4 else 0.03
+              type_str(sys.argv[2], delay=delay)
+              if len(sys.argv) > 3 and sys.argv[3] == "ret": mon_cmd("sendkey ret", wait=0.25)
+          elif mode == "wait_greeter":
+              tmp = "/tmp/v151u/probe.ppm"
+              for s in range(int(sys.argv[2])):
+                  mon_cmd(f"screendump {tmp}", wait=0.4)
+                  try:
+                      w, h, p1, p2, uniq, non_bg = ppm_info(tmp)
+                      if w >= 1280 and uniq >= 10 and non_bg > 0.35 and (sum(p1) > 65 or sum(p2) > 65):
+                          print(f"GREETER_OK s={s}", flush=True); sys.exit(0)
+                  except Exception: pass
+                  time.sleep(2.0)
+              sys.exit(1)
+          elif mode == "quit": mon_cmd("quit", wait=0.4)
+          PYEOF
+
+      - name: Run Offline UEFI Install (-nic none) -> Fresh-NVRAM Reboot (no ISO, -nic none)
+        run: |
+          ISO="/tmp/v151u/${ISO_NAME}"
+          OUT="/tmp/v151u/out"
+          CTL="python3 /tmp/v151u/qctl.py"
+          KVM_FLAG=""
+          [ "${KVM}" = "available" ] && KVM_FLAG="-enable-kvm -cpu host"
+          OVMF_ARGS="-bios /usr/share/ovmf/OVMF.fd"
+          if [ -f /usr/share/OVMF/OVMF_CODE_4M.fd ] && [ -f /usr/share/OVMF/OVMF_VARS_4M.fd ]; then
+            cp /usr/share/OVMF/OVMF_VARS_4M.fd /tmp/v151u/vars_fresh.fd
+            OVMF_ARGS="-drive if=pflash,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.fd -drive if=pflash,format=raw,file=/tmp/v151u/vars_fresh.fd"
+          fi
+
+          SERIAL_A="$OUT/serial_uefi_install.log"; : > "$SERIAL_A"
+          rm -f /tmp/v151u/mon.sock /tmp/v151u/qmp.sock
+          qemu-system-x86_64 $KVM_FLAG -m 8192 -smp 4 \
+            -device virtio-vga,xres=1920,yres=1080 \
+            -nic none \
+            -bios /usr/share/ovmf/OVMF.fd \
+            -cdrom "$ISO" -boot d \
+            -drive file=/tmp/v151u/assets.img,format=raw,if=virtio,readonly=on \
+            -drive file=/tmp/v151u/uefi-target.qcow2,format=qcow2,if=virtio \
+            -audiodev none,id=snd0 -device ich9-intel-hda -device hda-duplex,audiodev=snd0 \
+            -usb -device usb-tablet -display none \
+            -serial file:"$SERIAL_A" \
+            -monitor unix:/tmp/v151u/mon.sock,server,nowait \
+            -qmp unix:/tmp/v151u/qmp.sock,server,nowait -no-reboot &
+          VM_PID=$!
+          for i in $(seq 1 25); do [ -S /tmp/v151u/mon.sock ] && [ -S /tmp/v151u/qmp.sock ] && break; sleep 1; done
+          sleep 45; $CTL wait_greeter 90 || true; sleep 5
+          $CTL type "live" ret 0.12; sleep 18
+          $CTL key alt-f4; sleep 2
+          $CTL key meta_l-t; sleep 3
+          $CTL type 'sudo mount -o ro /dev/vda /mnt && /mnt/run_offline_install.sh' ret 0.025
+          SEEN=""
+          for tick in $(seq 1 1150); do
+            if [ -f "$SERIAL_A" ]; then
+              if grep -q "ACT|cal_drive" "$SERIAL_A" && ! echo "$SEEN" | grep -q ":cal:"; then
+                SEEN="${SEEN}:cal:"
+                $CTL key alt-n; sleep 3; $CTL key alt-n; sleep 3; $CTL key alt-n; sleep 4
+                $CTL dump "$OUT/u_cal_04_partition.ppm"
+                $CTL click 655 268; sleep 0.6; $CTL click 703 300; sleep 0.6; $CTL click 900 300; sleep 1.0
+                $CTL key alt-n; sleep 3
+                $CTL type 'oyo'; $CTL key tab; $CTL type 'oyo'; $CTL key tab
+                $CTL type 'oyo-uefi-offline'; $CTL key tab; $CTL type 'installpass'; $CTL key tab
+                $CTL type 'installpass'; sleep 1; $CTL key alt-n; sleep 3
+                $CTL dump "$OUT/u_cal_06_summary.ppm"
+                $CTL click 1375 900; sleep 2.0; $CTL key alt-i; sleep 1.5
+                $CTL click 1090 560; sleep 2.0; $CTL click 1020 560; sleep 2.0
+              fi
+              if grep -q "SNAP|cal_progress_early" "$SERIAL_A" && ! echo "$SEEN" | grep -q ":prog:"; then
+                SEEN="${SEEN}:prog:"
+                $CTL dump "$OUT/u_cal_progress.ppm"
+              fi
+            fi
+            kill -0 "$VM_PID" 2>/dev/null || break
+            sleep 1
+          done
+          if kill -0 "$VM_PID" 2>/dev/null; then
+            $CTL dump "$OUT/u_install_timeout.ppm" 2>/dev/null || true
+            $CTL quit 2>/dev/null || true; sleep 2; kill -9 "$VM_PID" 2>/dev/null || true
+          fi
+          wait "$VM_PID" 2>/dev/null || true
+
+          # === Reboot installed UEFI disk WITHOUT ISO, fresh NVRAM variables, -nic none ===
+          SERIAL_B="$OUT/serial_uefi_boot.log"; : > "$SERIAL_B"
+          if grep -q "READY_REBOOT_UEFI" "$SERIAL_A" 2>/dev/null; then
+            rm -f /tmp/v151u/mon.sock /tmp/v151u/qmp.sock
+            qemu-system-x86_64 $KVM_FLAG -m 6144 -smp 4 \
+              -device virtio-vga,xres=1920,yres=1080 \
+              -nic none \
+              $OVMF_ARGS \
+              -drive file=/tmp/v151u/uefi-target.qcow2,format=qcow2,if=virtio \
+              -drive file=/tmp/v151u/assets.img,format=raw,if=virtio,readonly=on \
+              -audiodev none,id=snd0 -device ich9-intel-hda -device hda-duplex,audiodev=snd0 \
+              -usb -device usb-tablet -display none \
+              -serial file:"$SERIAL_B" \
+              -monitor unix:/tmp/v151u/mon.sock,server,nowait \
+              -qmp unix:/tmp/v151u/qmp.sock,server,nowait -no-reboot &
+            VM_PID=$!
+            for i in $(seq 1 25); do [ -S /tmp/v151u/mon.sock ] && [ -S /tmp/v151u/qmp.sock ] && break; sleep 1; done
+            sleep 35; $CTL wait_greeter 90 || true; sleep 5
+            $CTL dump "$OUT/u_inst_greeter.ppm"
+            $CTL type 'installpass' ret 0.12; sleep 18
+            $CTL dump "$OUT/u_inst_desktop.ppm"
+            $CTL key alt-f4; sleep 2
+            $CTL key meta_l-t; sleep 3
+            $CTL type 'echo installpass | sudo -S mount -o ro /dev/vdb /mnt && /mnt/verify_installed_uefi.sh' ret 0.025
+            for tick in $(seq 1 180); do
+              kill -0 "$VM_PID" 2>/dev/null || break
+              sleep 1
+            done
+            if kill -0 "$VM_PID" 2>/dev/null; then
+              $CTL dump "$OUT/u_boot_timeout.ppm" 2>/dev/null || true
+              $CTL quit 2>/dev/null || true; sleep 2; kill -9 "$VM_PID" 2>/dev/null || true
+            fi
+            wait "$VM_PID" 2>/dev/null || true
+          fi
+
+          for f in "$OUT"/*.ppm; do [ -f "$f" ] && convert "$f" "${f%.ppm}.png" && rm -f "$f"; done
+          echo "=== SERIAL UEFI INSTALL ==="; cat "$SERIAL_A" || true
+          echo "=== SERIAL UEFI INSTALLED BOOT ==="; cat "$SERIAL_B" || true
+          grep -q "READY_OK_RC=0" "$SERIAL_A"
+          grep -q "READY_MISSING_RC=1" "$SERIAL_A"
+          grep -q "READY_SKIPNET_RC=1" "$SERIAL_A"
+          grep -q "READY_REBOOT_UEFI" "$SERIAL_A"
+          grep -q "UEFI_OFFLINE_VERIFY_DONE" "$SERIAL_B"
+
+      - name: Upload UEFI offline proof
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: on-your-own-1.5.1-offline-uefi
+          path: /tmp/v151u/out/
+          retention-days: 30
+
+  verify-offline-bios:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    steps:
+      - name: Free disk space & verify KVM
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          if [ -e /dev/kvm ]; then
+            echo "KVM=available" >> "$GITHUB_ENV"
+            sudo chmod 666 /dev/kvm
+          else
+            echo "KVM=unavailable" >> "$GITHUB_ENV"
+          fi
+
+      - name: Install QEMU & ImageMagick
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq qemu-system-x86 imagemagick
+
+      - name: Download & recombine v1.5.1 ISO
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ inputs.release_tag || 'v1.5.1' }}
+        run: |
+          mkdir -p /tmp/v151b/dl /tmp/v151b/out /tmp/v151b/assets
+          gh release download "$TAG" -R "${{ github.repository }}" -D /tmp/v151b/dl --pattern "*.iso.*"
+          SHA_FILE=$(ls /tmp/v151b/dl/*.iso.sha256 | head -n1)
+          ISO_NAME=$(awk '{print $2}' "$SHA_FILE")
+          echo "ISO_NAME=$ISO_NAME" >> "$GITHUB_ENV"
+          cat /tmp/v151b/dl/${ISO_NAME}.part-* > "/tmp/v151b/${ISO_NAME}"
+          (cd /tmp/v151b && cp "$SHA_FILE" . && sha256sum -c "$(basename "$SHA_FILE")")
+          rm -rf /tmp/v151b/dl
+
+      - name: Prepare guest scripts, empty 35 GiB disk & QMP helper
+        run: |
+          cat <<'EOF' > /tmp/v151b/assets/run_offline_install_bios.sh
+          #!/usr/bin/env bash
+          set -uo pipefail
+          log() { sudo sh -c "printf '\n%s\n' '$1' > /dev/ttyS0"; }
+
+          sudo sh -c "{
+            echo '===PRE_INSTALL_CHECKS_BIOS==='
+            echo -n 'BOOT_MODE='; [ -d /sys/firmware/efi/efivars ] && echo UEFI || echo BIOS
+            echo '--- ip link (must only show lo) ---'
+            ip -br link || true
+            echo '--- oyo-check-install-ready (normal offline BIOS) ---'
+            /usr/local/bin/oyo-check-install-ready --cli 2>&1
+            echo \"READY_BIOS_OK_RC=\$?\"
+            echo '--- oyo-check-install-ready (missing repo BIOS warning test) ---'
+            /usr/local/bin/oyo-check-install-ready --cli --repo-dir /nonexistent-oyo-apt 2>&1
+            echo \"READY_BIOS_MISSING_RC=\$?\"
+          } > /dev/ttyS0"
+
+          export QT_AUTO_SCREEN_SCALE_FACTOR=1
+          xhost +si:localuser:root >/dev/null 2>&1 || true
+          sudo mv /etc/fstab /etc/fstab.orig.calamares 2>/dev/null || true
+          sudo -E env DISPLAY="${DISPLAY:-:0}" WAYLAND_DISPLAY="${WAYLAND_DISPLAY:-wayland-1}" XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/1000}" \
+            calamares -d >/tmp/cal_full.log 2>&1 &
+          sleep 7
+          log "ACT|cal_drive"
+          sleep 50
+          for i in $(seq 1 95); do
+            if ! pgrep -x calamares >/dev/null 2>&1; then
+              log "CAL_EXITED_AT_$i"
+              break
+            fi
+            if grep -qiE "Installation finished|All done|finished.*Successfully" /tmp/cal_full.log 2>/dev/null; then
+              log "CAL_LOG_DONE_AT_$i"
+              sleep 8
+              break
+            fi
+            if [ "$i" -eq 4 ]; then
+              log "SNAP|cal_progress_early"
+            fi
+            sleep 10
+          done
+          sudo sh -c "{
+            echo '===CALAMARES_OFFLINE_BIOS_LOG_SUMMARY==='
+            grep -iE 'oyo-apt|offline|bootloader-config|grub-pc|sources-media|Installation finished|All done|ERROR|exit code|Failed to run' /tmp/cal_full.log | tail -n 120 || true
+            echo '===CAL_LOG_LAST_30==='
+            tail -n 30 /tmp/cal_full.log || true
+          } > /dev/ttyS0"
+          pkill -9 calamares 2>/dev/null || true
+          sleep 2
+          log "READY_REBOOT_BIOS"
+          sleep 2
+          sudo poweroff
+          EOF
+
+          cat <<'EOF' > /tmp/v151b/assets/verify_installed_bios.sh
+          #!/usr/bin/env bash
+          set -uo pipefail
+          PASS="installpass"
+          SUDO() { echo "$PASS" | sudo -S -p '' "$@"; }
+          SUDO sh -c "{
+            echo '===INSTALLED_BIOS_VERIFICATION==='
+            cat /etc/os-release
+            echo -n 'BOOT_MODE='; [ -d /sys/firmware/efi/efivars ] && echo UEFI || echo BIOS
+            echo '--- ip link (must only show lo) ---'
+            ip -br link || true
+            echo '--- Bootloader packages ---'
+            dpkg-query -W -f='\${Package} \${Version} \${Status}\n' grub-pc grub-pc-bin grub2-common grub-common 2>&1 || true
+            echo '--- Verify local repo list removed ---'
+            ls -la /etc/apt/sources.list.d/ 2>&1 || true
+            echo '===BIOS_OFFLINE_VERIFY_DONE==='
+          } > /dev/ttyS0"
+          sleep 2
+          SUDO poweroff
+          EOF
+
+          chmod 0755 /tmp/v151b/assets/*.sh
+          truncate -s 16M /tmp/v151b/assets.img
+          mkfs.ext4 -q -F -L oyov151b /tmp/v151b/assets.img
+          mkdir -p /tmp/v151b/mnt
+          sudo mount -o loop /tmp/v151b/assets.img /tmp/v151b/mnt
+          sudo cp /tmp/v151b/assets/*.sh /tmp/v151b/mnt/
+          sudo chmod 0755 /tmp/v151b/mnt/*.sh
+          sudo umount /tmp/v151b/mnt
+          qemu-img create -f qcow2 /tmp/v151b/bios-target.qcow2 35G
+
+          cat <<'PYEOF' > /tmp/v151b/qctl.py
+          import json, socket, sys, time
+          MON, QMP = "/tmp/v151b/mon.sock", "/tmp/v151b/qmp.sock"
+          KEYMAP = {
+              " ": "spc", "\n": "ret", "-": "minus", "_": "shift-minus",
+              ".": "dot", "/": "slash", ":": "shift-semicolon", ";": "semicolon",
+              "=": "equal", ">": "shift-dot", "<": "shift-comma", "'": "apostrophe",
+              '"': "shift-apostrophe", ",": "comma", "\\": "backslash",
+              "|": "shift-backslash", "&": "shift-7", "$": "shift-4",
+              "~": "shift-grave_accent", "+": "shift-equal", "(": "shift-9",
+              ")": "shift-0", "[": "bracket_left", "]": "bracket_right",
+              "{": "shift-bracket_left", "}": "shift-bracket_right",
+              "!": "shift-1", "@": "shift-2", "#": "shift-3", "%": "shift-5",
+              "^": "shift-6", "*": "shift-8", "?": "shift-slash", "`": "grave_accent",
+          }
+          def mon_cmd(line, wait=0.12):
+              for _ in range(8):
+                  try:
+                      s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                      s.settimeout(10); s.connect(MON)
+                      try: s.recv(4096)
+                      except Exception: pass
+                      s.sendall((line + "\n").encode()); time.sleep(wait)
+                      try: s.recv(4096)
+                      except Exception: pass
+                      s.close(); return
+                  except Exception as e:
+                      last = e; time.sleep(0.4)
+              raise last
+          def qmp_send(ev):
+              s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+              s.settimeout(10); s.connect(QMP); f = s.makefile("rwb")
+              f.readline(); f.write(b'{"execute":"qmp_capabilities"}\n'); f.flush(); f.readline()
+              f.write((json.dumps({"execute":"input-send-event","arguments":{"events":ev}})+"\n").encode())
+              f.flush(); f.readline(); f.close(); s.close()
+          def qmp_click(x, y, button="left", w=1920, h=1080):
+              ax = int(round(x * 32767 / (w - 1))); ay = int(round(y * 32767 / (h - 1)))
+              qmp_send([{"type":"abs","data":{"axis":"x","value":ax}},{"type":"abs","data":{"axis":"y","value":ay}}])
+              time.sleep(0.15)
+              qmp_send([{"type":"btn","data":{"down":True,"button":button}}])
+              time.sleep(0.08)
+              qmp_send([{"type":"btn","data":{"down":False,"button":button}}])
+              time.sleep(0.15)
+          def type_str(text, delay=0.03):
+              for ch in text:
+                  if ch in KEYMAP: k = KEYMAP[ch]
+                  elif ch.isupper(): k = "shift-" + ch.lower()
+                  else: k = ch
+                  mon_cmd(f"sendkey {k}", wait=delay)
+          def ppm_info(path):
+              with open(path, "rb") as f: raw = f.read()
+              pos = 0; header = []
+              while len(header) < 3:
+                  nl = raw.index(b"\n", pos); tok = raw[pos:nl].strip(); pos = nl + 1
+                  if not tok.startswith(b"#"): header.append(tok)
+              w, h = map(int, header[1].split()); data = raw[pos:]
+              def px(x, y):
+                  i = (y * w + x) * 3; return (data[i], data[i+1], data[i+2])
+              uniq = set(); non_bg = 0; total = 0
+              for yy in range(40, h - 40, 80):
+                  for xx in range(40, w - 40, 120):
+                      p = px(xx, yy); uniq.add((p[0]//12, p[1]//12, p[2]//12)); total += 1
+                      if abs(p[0]-36)+abs(p[1]-36)+abs(p[2]-36) > 25: non_bg += 1
+              return w, h, px(120, 120), px(1800, 120), len(uniq), (non_bg / max(1, total))
+          mode = sys.argv[1]
+          if mode == "dump": mon_cmd(f"screendump {sys.argv[2]}", wait=0.7)
+          elif mode == "key": mon_cmd(f"sendkey {sys.argv[2]}", wait=0.25)
+          elif mode == "click": qmp_click(int(sys.argv[2]), int(sys.argv[3]))
+          elif mode == "type":
+              delay = float(sys.argv[4]) if len(sys.argv) > 4 else 0.03
+              type_str(sys.argv[2], delay=delay)
+              if len(sys.argv) > 3 and sys.argv[3] == "ret": mon_cmd("sendkey ret", wait=0.25)
+          elif mode == "wait_greeter":
+              tmp = "/tmp/v151b/probe.ppm"
+              for s in range(int(sys.argv[2])):
+                  mon_cmd(f"screendump {tmp}", wait=0.4)
+                  try:
+                      w, h, p1, p2, uniq, non_bg = ppm_info(tmp)
+                      if w >= 1280 and uniq >= 10 and non_bg > 0.35 and (sum(p1) > 65 or sum(p2) > 65):
+                          print(f"GREETER_OK s={s}", flush=True); sys.exit(0)
+                  except Exception: pass
+                  time.sleep(2.0)
+              sys.exit(1)
+          elif mode == "quit": mon_cmd("quit", wait=0.4)
+          PYEOF
+
+      - name: Run Offline Legacy BIOS (SeaBIOS) Install (-nic none) -> Reboot from Disk (no ISO, -nic none)
+        run: |
+          ISO="/tmp/v151b/${ISO_NAME}"
+          OUT="/tmp/v151b/out"
+          CTL="python3 /tmp/v151b/qctl.py"
+          KVM_FLAG=""
+          [ "${KVM}" = "available" ] && KVM_FLAG="-enable-kvm -cpu host"
+
+          SERIAL_A="$OUT/serial_bios_install.log"; : > "$SERIAL_A"
+          rm -f /tmp/v151b/mon.sock /tmp/v151b/qmp.sock
+          qemu-system-x86_64 $KVM_FLAG -m 8192 -smp 4 \
+            -device virtio-vga,xres=1920,yres=1080 \
+            -nic none \
+            -cdrom "$ISO" -boot d \
+            -drive file=/tmp/v151b/assets.img,format=raw,if=virtio,readonly=on \
+            -drive file=/tmp/v151b/bios-target.qcow2,format=qcow2,if=virtio \
+            -audiodev none,id=snd0 -device ich9-intel-hda -device hda-duplex,audiodev=snd0 \
+            -usb -device usb-tablet -display none \
+            -serial file:"$SERIAL_A" \
+            -monitor unix:/tmp/v151b/mon.sock,server,nowait \
+            -qmp unix:/tmp/v151b/qmp.sock,server,nowait -no-reboot &
+          VM_PID=$!
+          for i in $(seq 1 25); do [ -S /tmp/v151b/mon.sock ] && [ -S /tmp/v151b/qmp.sock ] && break; sleep 1; done
+          sleep 45; $CTL wait_greeter 90 || true; sleep 5
+          $CTL type "live" ret 0.12; sleep 18
+          $CTL key alt-f4; sleep 2
+          $CTL key meta_l-t; sleep 3
+          $CTL type 'sudo mount -o ro /dev/vda /mnt && /mnt/run_offline_install_bios.sh' ret 0.025
+          SEEN=""
+          for tick in $(seq 1 1150); do
+            if [ -f "$SERIAL_A" ]; then
+              if grep -q "ACT|cal_drive" "$SERIAL_A" && ! echo "$SEEN" | grep -q ":cal:"; then
+                SEEN="${SEEN}:cal:"
+                $CTL key alt-n; sleep 3; $CTL key alt-n; sleep 3; $CTL key alt-n; sleep 4
+                $CTL dump "$OUT/b_cal_04_partition.ppm"
+                $CTL click 655 268; sleep 0.6; $CTL click 703 300; sleep 0.6; $CTL click 900 300; sleep 1.0
+                $CTL key alt-n; sleep 3
+                $CTL type 'oyo'; $CTL key tab; $CTL type 'oyo'; $CTL key tab
+                $CTL type 'oyo-bios-offline'; $CTL key tab; $CTL type 'installpass'; $CTL key tab
+                $CTL type 'installpass'; sleep 1; $CTL key alt-n; sleep 3
+                $CTL dump "$OUT/b_cal_06_summary.ppm"
+                $CTL click 1375 900; sleep 2.0; $CTL key alt-i; sleep 1.5
+                $CTL click 1090 560; sleep 2.0; $CTL click 1020 560; sleep 2.0
+              fi
+              if grep -q "SNAP|cal_progress_early" "$SERIAL_A" && ! echo "$SEEN" | grep -q ":prog:"; then
+                SEEN="${SEEN}:prog:"
+                $CTL dump "$OUT/b_cal_progress.ppm"
+              fi
+            fi
+            kill -0 "$VM_PID" 2>/dev/null || break
+            sleep 1
+          done
+          if kill -0 "$VM_PID" 2>/dev/null; then
+            $CTL dump "$OUT/b_install_timeout.ppm" 2>/dev/null || true
+            $CTL quit 2>/dev/null || true; sleep 2; kill -9 "$VM_PID" 2>/dev/null || true
+          fi
+          wait "$VM_PID" 2>/dev/null || true
+
+          # === Reboot installed BIOS disk WITHOUT ISO, SeaBIOS, -nic none ===
+          SERIAL_B="$OUT/serial_bios_boot.log"; : > "$SERIAL_B"
+          if grep -q "READY_REBOOT_BIOS" "$SERIAL_A" 2>/dev/null; then
+            rm -f /tmp/v151b/mon.sock /tmp/v151b/qmp.sock
+            qemu-system-x86_64 $KVM_FLAG -m 6144 -smp 4 \
+              -device virtio-vga,xres=1920,yres=1080 \
+              -nic none \
+              -drive file=/tmp/v151b/bios-target.qcow2,format=qcow2,if=virtio \
+              -drive file=/tmp/v151b/assets.img,format=raw,if=virtio,readonly=on \
+              -audiodev none,id=snd0 -device ich9-intel-hda -device hda-duplex,audiodev=snd0 \
+              -usb -device usb-tablet -display none \
+              -serial file:"$SERIAL_B" \
+              -monitor unix:/tmp/v151b/mon.sock,server,nowait \
+              -qmp unix:/tmp/v151b/qmp.sock,server,nowait -no-reboot &
+            VM_PID=$!
+            for i in $(seq 1 25); do [ -S /tmp/v151b/mon.sock ] && [ -S /tmp/v151b/qmp.sock ] && break; sleep 1; done
+            sleep 35; $CTL wait_greeter 90 || true; sleep 5
+            $CTL dump "$OUT/b_inst_greeter.ppm"
+            $CTL type 'installpass' ret 0.12; sleep 18
+            $CTL dump "$OUT/b_inst_desktop.ppm"
+            $CTL key alt-f4; sleep 2
+            $CTL key meta_l-t; sleep 3
+            $CTL type 'echo installpass | sudo -S mount -o ro /dev/vdb /mnt && /mnt/verify_installed_bios.sh' ret 0.025
+            for tick in $(seq 1 180); do
+              kill -0 "$VM_PID" 2>/dev/null || break
+              sleep 1
+            done
+            if kill -0 "$VM_PID" 2>/dev/null; then
+              $CTL dump "$OUT/b_boot_timeout.ppm" 2>/dev/null || true
+              $CTL quit 2>/dev/null || true; sleep 2; kill -9 "$VM_PID" 2>/dev/null || true
+            fi
+            wait "$VM_PID" 2>/dev/null || true
+          fi
+
+          for f in "$OUT"/*.ppm; do [ -f "$f" ] && convert "$f" "${f%.ppm}.png" && rm -f "$f"; done
+          echo "=== SERIAL BIOS INSTALL ==="; cat "$SERIAL_A" || true
+          echo "=== SERIAL BIOS INSTALLED BOOT ==="; cat "$SERIAL_B" || true
+          grep -q "READY_BIOS_OK_RC=0" "$SERIAL_A"
+          grep -q "READY_BIOS_MISSING_RC=1" "$SERIAL_A"
+          grep -q "READY_REBOOT_BIOS" "$SERIAL_A"
+          grep -q "BIOS_OFFLINE_VERIFY_DONE" "$SERIAL_B"
+
+      - name: Upload BIOS offline proof
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: on-your-own-1.5.1-offline-bios
+          path: /tmp/v151b/out/
+          retention-days: 30

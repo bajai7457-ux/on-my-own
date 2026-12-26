@@ -43,7 +43,7 @@ jobs:
       - name: Build Debian Testing (forky) live-build Docker image
         run: docker build -t oyo-builder:forky -f Dockerfile.builder .
 
-      - name: Build On Your Own 1.5 ISO
+      - name: Build On Your Own 1.5.1 ISO
         run: |
           chmod 0755 iso-builder/config/hooks/normal/0*.hook.* \
                      iso-builder/config/includes.chroot/usr/local/bin/* \
@@ -53,21 +53,77 @@ jobs:
           docker run --rm --privileged \
             -v "${{ github.workspace }}/iso-builder:/work" \
             oyo-builder:forky \
-            bash -eo pipefail -c 'lb clean && lb config && lb build 2>&1 | tee build-1.5.log'
+            bash -eo pipefail -c 'lb clean && lb config && lb build 2>&1 | tee build-1.5.1.log'
 
-      - name: Verify ISO integrity, SquashFS < 4 GiB, gaming stack & all v1.4/v1.5 features
+      - name: Verify ISO integrity, SquashFS < 4 GiB, offline bootloader repo & all v1.4/v1.5/v1.5.1 features
         run: |
           mkdir -p iso-builder/out
-          sudo cp iso-builder/live-image-amd64.hybrid.iso iso-builder/out/on-your-own-1.5-amd64.iso
-          sudo chown "$(id -u):$(id -g)" iso-builder/out/on-your-own-1.5-amd64.iso
-          (cd iso-builder/out && sha256sum on-your-own-1.5-amd64.iso > on-your-own-1.5-amd64.iso.sha256)
-          cat iso-builder/out/on-your-own-1.5-amd64.iso.sha256
+          sudo cp iso-builder/live-image-amd64.hybrid.iso iso-builder/out/on-your-own-1.5.1-amd64.iso
+          sudo chown "$(id -u):$(id -g)" iso-builder/out/on-your-own-1.5.1-amd64.iso
+          (cd iso-builder/out && sha256sum on-your-own-1.5.1-amd64.iso > on-your-own-1.5.1-amd64.iso.sha256)
+          cat iso-builder/out/on-your-own-1.5.1-amd64.iso.sha256
           SQ_SIZE=$(stat -c "%s" iso-builder/binary/live/filesystem.squashfs)
           SQ_GIB=$(awk "BEGIN {printf \"%.3f\", ${SQ_SIZE}/1073741824}")
           SPARE_MIB=$(awk "BEGIN {printf \"%.1f\", (4294967296 - ${SQ_SIZE})/1048576}")
           echo "SquashFS size: ${SQ_SIZE} bytes (${SQ_GIB} GiB; ${SPARE_MIB} MiB under 4 GiB FAT32 limit)"
           test "$SQ_SIZE" -lt 4294967296 || { echo "E: SquashFS exceeds 4 GiB FAT32 limit!" >&2; exit 1; }
-          grep -E "^(E:|Err:|dpkg: error)" iso-builder/build-1.5.log && exit 1 || true
+          grep -E "^(E:|Err:|dpkg: error)" iso-builder/build-1.5.1.log && exit 1 || true
+          echo "=== Verify v1.5.1 offline bootloader APT repo (binary/oyo-apt) ==="
+          test -f iso-builder/binary/oyo-apt/Packages
+          test -f iso-builder/binary/oyo-apt/Packages.gz
+          test -f iso-builder/binary/oyo-apt/Release
+          DEB_COUNT=$(find iso-builder/binary/oyo-apt -maxdepth 1 -name '*.deb' | wc -l)
+          echo "oyo-apt .deb count: $DEB_COUNT, total size: $(du -sh iso-builder/binary/oyo-apt | awk '{print $1}')"
+          for bp in \
+            grub-efi grub-efi-amd64 grub-efi-amd64-bin grub-efi-amd64-signed grub-efi-amd64-unsigned \
+            shim-signed shim-signed-common shim-unsigned shim-helpers-amd64-signed \
+            efibootmgr grub-pc grub-pc-bin grub2-common grub-common; do
+            zgrep -qx "Package: $bp" iso-builder/binary/oyo-apt/Packages.gz || { echo "E: Missing from oyo-apt: $bp" >&2; exit 1; }
+          done
+          echo "=== Verify offline apt-get dry-run against ONLY oyo-apt (UEFI & BIOS) ==="
+          sudo mkdir -p iso-builder/chroot/oyo-apt-test iso-builder/chroot/tmp/oyo-dry-lists/partial
+          sudo mount --bind iso-builder/binary/oyo-apt iso-builder/chroot/oyo-apt-test
+          trap 'sudo umount iso-builder/chroot/oyo-apt-test 2>/dev/null || true; sudo rm -rf iso-builder/chroot/oyo-apt-test iso-builder/chroot/tmp/oyo-dry-list iso-builder/chroot/tmp/oyo-dry-lists' EXIT
+          echo 'deb [trusted=yes] file:/oyo-apt-test ./' | sudo tee iso-builder/chroot/tmp/oyo-dry-list >/dev/null
+          sudo chroot iso-builder/chroot apt-get -q \
+            -o Dir::Etc::sourcelist=/tmp/oyo-dry-list \
+            -o Dir::Etc::sourceparts=- \
+            -o Dir::State::lists=/tmp/oyo-dry-lists \
+            -o APT::Get::List-Cleanup=0 \
+            update
+          echo "--- UEFI offline apt-get -s ---"
+          sudo chroot iso-builder/chroot apt-get -s --no-install-recommends \
+            -o Dir::Etc::sourcelist=/tmp/oyo-dry-list \
+            -o Dir::Etc::sourceparts=- \
+            -o Dir::State::lists=/tmp/oyo-dry-lists \
+            -o APT::Get::List-Cleanup=0 \
+            install grub-efi grub-efi-amd64 grub-efi-amd64-bin grub-efi-amd64-signed shim-signed efibootmgr | tee /tmp/dry-uefi.log
+          grep -qE "^Err:|^E:|http://|https://" /tmp/dry-uefi.log && { echo "E: UEFI offline dry-run referenced network or failed!" >&2; exit 1; } || true
+          echo "--- BIOS offline apt-get -s ---"
+          sudo chroot iso-builder/chroot apt-get -s --no-install-recommends \
+            -o Dir::Etc::sourcelist=/tmp/oyo-dry-list \
+            -o Dir::Etc::sourceparts=- \
+            -o Dir::State::lists=/tmp/oyo-dry-lists \
+            -o APT::Get::List-Cleanup=0 \
+            install grub-pc | tee /tmp/dry-bios.log
+          grep -qE "^Err:|^E:|http://|https://" /tmp/dry-bios.log && { echo "E: BIOS offline dry-run referenced network or failed!" >&2; exit 1; } || true
+          sudo umount iso-builder/chroot/oyo-apt-test
+          sudo rm -rf iso-builder/chroot/oyo-apt-test iso-builder/chroot/tmp/oyo-dry-list iso-builder/chroot/tmp/oyo-dry-lists
+          trap - EXIT
+          echo "=== Verify v1.5.1 Calamares offline helpers & pre-partition check ==="
+          test -x iso-builder/chroot/usr/local/bin/oyo-check-install-ready
+          python3 -c "import ast; ast.parse(open('iso-builder/chroot/usr/local/bin/oyo-check-install-ready', encoding='utf-8').read()); print('oyo-check-install-ready syntax OK')"
+          python3 iso-builder/chroot/usr/local/bin/oyo-check-install-ready --cli --mode uefi --repo-dir iso-builder/binary/oyo-apt --skip-network
+          python3 iso-builder/chroot/usr/local/bin/oyo-check-install-ready --cli --mode bios --repo-dir iso-builder/binary/oyo-apt --skip-network
+          if python3 iso-builder/chroot/usr/local/bin/oyo-check-install-ready --cli --mode uefi --repo-dir /nonexistent-oyo-apt --skip-network; then
+            echo "E: oyo-check-install-ready should have failed with missing repo and no network!" >&2
+            exit 1
+          fi
+          grep -q "oyo-apt" iso-builder/chroot/usr/share/calamares/helpers/calamares-bootloader-config
+          grep -q "oyo-apt" iso-builder/chroot/usr/share/calamares/helpers/calamares-sources-media
+          ! grep -q "trixie" iso-builder/chroot/usr/share/calamares/helpers/calamares-sources-media
+          test -x iso-builder/chroot/usr/bin/calamares-install-debian.orig
+          grep -q "oyo-check-install-ready" iso-builder/chroot/usr/bin/calamares-install-debian
           echo "=== Verify v1.5 multiarch i386 & APT repositories ==="
           sudo chroot iso-builder/chroot dpkg --print-foreign-architectures | grep -qx "i386"
           grep -q "contrib" iso-builder/chroot/etc/apt/sources.list
@@ -142,8 +198,8 @@ jobs:
 
       - name: Run QEMU UEFI boot simulation and record MP4 video
         run: |
-          ISO="${{ github.workspace }}/iso-builder/out/on-your-own-1.5-amd64.iso"
-          VIDEO="${{ github.workspace }}/iso-builder/out/on-your-own-1.5-uefi-simulation.mp4"
+          ISO="${{ github.workspace }}/iso-builder/out/on-your-own-1.5.1-amd64.iso"
+          VIDEO="${{ github.workspace }}/iso-builder/out/on-your-own-1.5.1-uefi-simulation.mp4"
           KVM_FLAG=""
           if [ "${KVM}" = "available" ]; then
             KVM_FLAG="-enable-kvm -cpu host"
@@ -151,7 +207,7 @@ jobs:
           xvfb-run -s "-screen 0 1280x720x24" sh -c "
             ffmpeg -y -loglevel error -f x11grab -framerate 15 -video_size 1280x720 -i \$DISPLAY -c:v libx264 -pix_fmt yuv420p '$VIDEO' &
             FFPID=\$!
-            qemu-system-x86_64 $KVM_FLAG -m 4096 -smp 4 -vga virtio \
+            qemu-system-x86_64 $KVM_FLAG -m 4096 -smp 4 -vga virtio -nic none \
               -bios /usr/share/ovmf/OVMF.fd \
               -cdrom '$ISO' -boot d \
               -display gtk,full-screen=on \
@@ -168,63 +224,63 @@ jobs:
       - name: Upload simulation video, logs, and checksums
         uses: actions/upload-artifact@v4
         with:
-          name: on-your-own-1.5-cloud-simulation
+          name: on-your-own-1.5.1-cloud-simulation
           path: |
-            iso-builder/out/on-your-own-1.5-uefi-simulation.mp4
-            iso-builder/out/on-your-own-1.5-amd64.iso.sha256
-            iso-builder/build-1.5.log
+            iso-builder/out/on-your-own-1.5.1-uefi-simulation.mp4
+            iso-builder/out/on-your-own-1.5.1-amd64.iso.sha256
+            iso-builder/build-1.5.1.log
           retention-days: 30
 
-      - name: Split ISO (<2 GiB parts) and publish public GitHub Release v1.5
+      - name: Split ISO (<2 GiB parts) and publish public GitHub Release v1.5.1
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           mkdir -p /tmp/oyo-rel
-          split -b 1900M -d -a 2 iso-builder/out/on-your-own-1.5-amd64.iso /tmp/oyo-rel/on-your-own-1.5-amd64.iso.part-
+          split -b 1900M -d -a 2 iso-builder/out/on-your-own-1.5.1-amd64.iso /tmp/oyo-rel/on-your-own-1.5.1-amd64.iso.part-
           echo "=== Verify recombined SHA-256 ==="
-          ORIG_SHA=$(awk '{print $1}' iso-builder/out/on-your-own-1.5-amd64.iso.sha256)
-          RECOMB_SHA=$(cat /tmp/oyo-rel/on-your-own-1.5-amd64.iso.part-* | sha256sum | awk '{print $1}')
+          ORIG_SHA=$(awk '{print $1}' iso-builder/out/on-your-own-1.5.1-amd64.iso.sha256)
+          RECOMB_SHA=$(cat /tmp/oyo-rel/on-your-own-1.5.1-amd64.iso.part-* | sha256sum | awk '{print $1}')
           echo "Original  : $ORIG_SHA"
           echo "Recombined: $RECOMB_SHA"
           test "$ORIG_SHA" = "$RECOMB_SHA"
-          cp iso-builder/out/on-your-own-1.5-amd64.iso.sha256 /tmp/oyo-rel/
-          cp iso-builder/out/on-your-own-1.5-uefi-simulation.mp4 /tmp/oyo-rel/
+          cp iso-builder/out/on-your-own-1.5.1-amd64.iso.sha256 /tmp/oyo-rel/
+          cp iso-builder/out/on-your-own-1.5.1-uefi-simulation.mp4 /tmp/oyo-rel/
           ls -lh /tmp/oyo-rel/
 
-          PARTS_LIST=$(cd /tmp/oyo-rel && ls on-your-own-1.5-amd64.iso.part-* | tr '\n' ' ')
+          PARTS_LIST=$(cd /tmp/oyo-rel && ls on-your-own-1.5.1-amd64.iso.part-* | tr '\n' ' ')
           SQ_SIZE=$(stat -c "%s" iso-builder/binary/live/filesystem.squashfs)
           SQ_GIB=$(awk "BEGIN {printf \"%.3f\", ${SQ_SIZE}/1073741824}")
           SPARE_MIB=$(awk "BEGIN {printf \"%.1f\", (4294967296 - ${SQ_SIZE})/1048576}")
+          REPO_DEBS=$(find iso-builder/binary/oyo-apt -maxdepth 1 -name '*.deb' | wc -l)
+          REPO_SIZE=$(du -sh iso-builder/binary/oyo-apt | awk '{print $1}')
           cat <<EOF > /tmp/oyo-rel-notes.md
-          # On Your Own Linux 1.5 (amd64)
+          # On Your Own Linux 1.5.1 (amd64)
 
-          **Gaming-Ready Release — Full 64-bit & 32-bit Mesa/Vulkan, Steam + Controller Rules, GameMode, MangoHud, GPU Detection, Optional NVIDIA (+ 32-bit & Undo), Secure Boot MOK Guide, and Proton-Managed DXVK/VKD3D-Proton.**
+          **Offline Installation Fix — Install cleanly in both UEFI and Legacy BIOS modes with zero internet connection.**
 
-          ## What's New in 1.5
-          - **Gaming packages out of the box:** Enabled \`i386\` multiarch and \`contrib\`, \`non-free\`, \`non-free-firmware\` repos; included 64-bit & 32-bit Mesa/Vulkan/VA-API (\`mesa-vulkan-drivers\`, \`libvulkan1\`, \`libgl1-mesa-dri\`, \`libglx-mesa0\`, \`mesa-va-drivers\`, \`libva2\`), graphics firmware, \`steam-installer\`, \`steam-devices\` (controller udev rules), \`gamemode\` + \`libgamemode0:i386\` + \`libgamemodeauto0:i386\`, \`mangohud\` + \`mangohud:i386\`, \`vulkan-tools\`, \`mesa-utils\`, \`pciutils\`, \`mokutil\`, and \`umu-launcher 1.4.4\` for direct \`.exe\` → Proton launching.
-          - **DXVK & VKD3D-Proton handled cleanly by Proton:** No separate system-wide \`dxvk\` package installed.
-          - **Welcome app Gaming & GPU upgrades:** Heroic Games Launcher (Epic & GOG) featured at the top of Gaming Extras; new **Graphics & GPU Drivers** card detects your GPU + Secure Boot state via \`oyo-gpu-info\`, offers **NVIDIA driver + 32-bit libraries** (\`nvidia-driver-libs:i386\`, \`nvidia-vulkan-icd:i386\`) with step-by-step **Secure Boot MOK instructions**, and provides a safe **Undo / Remove NVIDIA Driver** button (\`remove-nvidia-driver\`). Also adds a **Gaming Check** button (\`oyo-gaming-check\`) for real-hardware testing.
-          - **Kept everything from 1.4:** COSMIC 1.12.0, WhiteSur-Light/Dark GTK (no Apple logo), Inter & JetBrains Mono, \`Super+Space\` launcher, \`power-profiles-daemon\` + \`upower\`, Brave default (Firefox removed — review https://brave.com/terms-of-use/ before public redistribution), first-boot Aqua greeter wallpaper, clean dock, UEFI install/boot, live Secure Boot, and clean optional GNOME/KDE install & removal.
+          ## Fixed in 1.5.1
+          - **Local flat APT repository on the ISO root (\`/oyo-apt\`, ${REPO_DEBS} packages, ${REPO_SIZE}, 0 bytes added to SquashFS):** Includes \`grub-efi\`, \`grub-efi-amd64\`, \`grub-efi-amd64-bin\`, \`grub-efi-amd64-signed\`, \`grub-efi-amd64-unsigned\`, \`shim-signed\`, \`shim-signed-common\`, \`shim-unsigned\`, \`shim-helpers-amd64-signed\`, \`efibootmgr\`, \`grub-pc\`, \`grub-pc-bin\`, \`grub2-common\`, \`grub-common\`, and all recursive dependencies (SHA-256 verified against Debian Testing \`forky/main amd64\`).
+          - **Offline \`calamares-bootloader-config\` & \`calamares-sources-media\`:** Removed Debian's hardcoded \`trixie\` source and online-only \`apt-get install\`. Both UEFI (\`grub-efi\`, \`shim-signed\`, \`efibootmgr\`) and BIOS (\`grub-pc\`) install strictly from \`file:<medium>/oyo-apt ./\` with no DNS hangs or network access.
+          - **Preserved UEFI fallback boot fix:** \`grub-install --removable --no-nvram --force\` and \`EFI/BOOT/grub.cfg\` remain intact for fresh UEFI variables / NVRAM-less firmware.
+          - **Pre-partition safety check (\`/usr/local/bin/oyo-check-install-ready\`):** Wraps \`calamares-install-debian\` to warn the user and stop **before** partitioning if both the offline repo and internet are unavailable.
+          - **Kept everything from 1.5 & 1.4:** Full 64/32-bit Mesa/Vulkan gaming stack, \`steam-installer\`, \`steam-devices\`, GameMode, MangoHud, \`umu-launcher 1.4.4\`, Heroic, GPU detect + optional NVIDIA (+32-bit & undo), COSMIC 1.12.0, WhiteSur-Light/Dark GTK (no Apple logo), Inter & JetBrains Mono, \`Super+Space\` launcher, \`power-profiles-daemon\` + \`upower\`, Brave default (Firefox removed — review https://brave.com/terms-of-use/ before public redistribution).
           - **SquashFS under 4 GiB:** Live SquashFS size: **\`${SQ_SIZE}\` bytes (\`${SQ_GIB}\` GiB; \`${SPARE_MIB}\` MiB spare under 4 GiB)**.
-
-          ## Real-Hardware Testing Note
-          VM results do **not** count as gaming tests. After installing on your real Acer laptop, run \`oyo-gaming-check\` to collect GPU/Vulkan/controller/audio proof and follow the DX11/DX12 \`PROTON_LOG=1\` instructions.
 
           ## Public Download & Recombine Instructions
 
           GitHub Releases limits each individual file to **2 GiB**, so the ISO is split into parts (\`${PARTS_LIST}\`).
 
-          1. Download all \`on-your-own-1.5-amd64.iso.part-*\` files and \`on-your-own-1.5-amd64.iso.sha256\` into one folder.
+          1. Download all \`on-your-own-1.5.1-amd64.iso.part-*\` files and \`on-your-own-1.5.1-amd64.iso.sha256\` into one folder.
           2. Combine them back into one ISO:
              - **Linux / macOS:**
                \`\`\`bash
-               cat on-your-own-1.5-amd64.iso.part-* > on-your-own-1.5-amd64.iso
-               sha256sum -c on-your-own-1.5-amd64.iso.sha256
+               cat on-your-own-1.5.1-amd64.iso.part-* > on-your-own-1.5.1-amd64.iso
+               sha256sum -c on-your-own-1.5.1-amd64.iso.sha256
                \`\`\`
              - **Windows (Command Prompt):**
                \`\`\`cmd
-               copy /b on-your-own-1.5-amd64.iso.part-00 + on-your-own-1.5-amd64.iso.part-01 + on-your-own-1.5-amd64.iso.part-02 on-your-own-1.5-amd64.iso
-               certutil -hashfile on-your-own-1.5-amd64.iso SHA256
+               copy /b on-your-own-1.5.1-amd64.iso.part-00 + on-your-own-1.5.1-amd64.iso.part-01 + on-your-own-1.5.1-amd64.iso.part-02 on-your-own-1.5.1-amd64.iso
+               certutil -hashfile on-your-own-1.5.1-amd64.iso SHA256
                \`\`\`
           3. Expected SHA-256: \`${ORIG_SHA}\`
           4. Live credentials: username **\`user\`**, password **\`live\`**.
@@ -232,9 +288,9 @@ jobs:
           > **Safety Warning:** Always test in **VirtualBox** or **QEMU** first. Only running Calamares or formatting a USB drive erases data.
           EOF
 
-          gh release delete v1.5 --yes --cleanup-tag 2>/dev/null || true
-          gh release create v1.5 \
-            --title "On Your Own Linux 1.5 (amd64)" \
+          gh release delete v1.5.1 --yes --cleanup-tag 2>/dev/null || true
+          gh release create v1.5.1 \
+            --title "On Your Own Linux 1.5.1 (amd64)" \
             --notes-file /tmp/oyo-rel-notes.md \
             --target "${{ github.sha }}" \
             /tmp/oyo-rel/*

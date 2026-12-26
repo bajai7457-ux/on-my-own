@@ -23,6 +23,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     zstd \
     xz-utils \
     python3 \
+    dpkg-dev \
     && rm -rf /var/lib/apt/lists/*
 
 # Divert /usr/bin/mksquashfs so live-build always applies 1 MiB blocks + x86 BCJ filter

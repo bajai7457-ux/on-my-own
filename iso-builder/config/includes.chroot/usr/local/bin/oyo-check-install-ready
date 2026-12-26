@@ -1,0 +1,161 @@
+#!/usr/bin/env python3
+"""Pre-partition readiness check for On Your Own (Calamares installer).
+
+Ensures that either:
+  1. The offline bootloader APT repository on the live ISO (/run/live/medium/oyo-apt)
+     contains every bootloader package required for the current boot mode (UEFI or BIOS), OR
+  2. deb.debian.org is reachable over the network.
+
+If neither is available, warns the user BEFORE partitioning starts and exits 1.
+"""
+import argparse
+import gzip
+import os
+import sys
+import urllib.request
+
+UEFI_REQUIRED = [
+    "grub-efi",
+    "grub-efi-amd64",
+    "grub-efi-amd64-bin",
+    "grub-efi-amd64-signed",
+    "grub-efi-amd64-unsigned",
+    "shim-signed",
+    "shim-signed-common",
+    "shim-unsigned",
+    "shim-helpers-amd64-signed",
+    "efibootmgr",
+]
+
+BIOS_REQUIRED = [
+    "grub-pc",
+    "grub-pc-bin",
+    "grub2-common",
+    "grub-common",
+]
+
+
+def detect_boot_mode(override=None):
+    if override in ("uefi", "bios"):
+        return override
+    return "uefi" if os.path.isdir("/sys/firmware/efi/efivars") else "bios"
+
+
+def find_repo_dir(override=None):
+    if override is not None:
+        return override if os.path.isdir(override) else ""
+    for base in ("/run/live/medium", "/run/initramfs/live", "/cdrom", "/lib/live/mount/medium"):
+        cand = os.path.join(base, "oyo-apt")
+        if os.path.isdir(cand) and (
+            os.path.isfile(os.path.join(cand, "Packages.gz"))
+            or os.path.isfile(os.path.join(cand, "Packages"))
+        ):
+            return cand
+    return ""
+
+
+def read_repo_packages(repo_dir):
+    pkgs = set()
+    if not repo_dir:
+        return pkgs
+    idx_gz = os.path.join(repo_dir, "Packages.gz")
+    idx_plain = os.path.join(repo_dir, "Packages")
+    text = ""
+    if os.path.isfile(idx_gz):
+        with gzip.open(idx_gz, "rt", encoding="utf-8", errors="replace") as f:
+            text = f.read()
+    elif os.path.isfile(idx_plain):
+        with open(idx_plain, "r", encoding="utf-8", errors="replace") as f:
+            text = f.read()
+    for line in text.splitlines():
+        if line.startswith("Package: "):
+            pkgs.add(line.split("Package: ", 1)[1].strip())
+    return pkgs
+
+
+def check_network(timeout=5):
+    try:
+        req = urllib.request.Request(
+            "http://deb.debian.org/debian/dists/forky/Release",
+            method="HEAD",
+        )
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return 200 <= resp.status < 400
+    except Exception:
+        return False
+
+
+def show_warning_dialog(title, body):
+    try:
+        import gi
+        gi.require_version("Gtk", "3.0")
+        from gi.repository import Gtk
+
+        dlg = Gtk.MessageDialog(
+            transient_for=None,
+            flags=0,
+            message_type=Gtk.MessageType.ERROR,
+            buttons=Gtk.ButtonsType.CLOSE,
+            text=title,
+        )
+        dlg.format_secondary_text(body)
+        dlg.set_title("On Your Own Installer — Cannot Continue")
+        dlg.run()
+        dlg.destroy()
+        return True
+    except Exception:
+        return False
+
+
+def main():
+    ap = argparse.ArgumentParser(description="Verify On Your Own installer readiness before partitioning")
+    ap.add_argument("--cli", action="store_true", help="Print status to stdout/stderr without opening a GTK dialog")
+    ap.add_argument("--mode", choices=("uefi", "bios"), help="Override boot mode detection")
+    ap.add_argument("--repo-dir", help="Override offline APT repository path (for testing)")
+    ap.add_argument("--skip-network", action="store_true", help="Do not probe network (for testing offline failure)")
+    args = ap.parse_args()
+
+    mode = detect_boot_mode(args.mode)
+    required = UEFI_REQUIRED if mode == "uefi" else BIOS_REQUIRED
+    repo_dir = find_repo_dir(args.repo_dir)
+    present = read_repo_packages(repo_dir)
+    missing = [p for p in required if p not in present]
+
+    if repo_dir and not missing:
+        print(f"OK: Offline {mode.upper()} bootloader repository ready at {repo_dir} ({len(present)} packages indexed).")
+        return 0
+
+    online = False if args.skip_network else check_network()
+    if online:
+        if repo_dir:
+            print(f"WARN: Offline repo {repo_dir} missing {missing}, but deb.debian.org is reachable.")
+        else:
+            print("WARN: Offline bootloader repo not found, but deb.debian.org is reachable.")
+        return 0
+
+    reason_parts = []
+    if not repo_dir:
+        reason_parts.append("• The offline bootloader repository (oyo-apt) was not found on the live media.")
+    else:
+        reason_parts.append(
+            f"• The offline bootloader repository ({repo_dir}) is missing required {mode.upper()} packages: "
+            + ", ".join(missing)
+        )
+    reason_parts.append("• No internet connection to deb.debian.org was detected.")
+
+    title = "Cannot install On Your Own right now (no bootloader source)"
+    body = (
+        "Installation was stopped BEFORE partitioning so your disk has NOT been touched.\n\n"
+        + "\n".join(reason_parts)
+        + "\n\nPlease either:\n"
+        "  1. Connect to the internet (Ethernet or Wi-Fi) and launch the installer again, OR\n"
+        "  2. Re-create the On Your Own USB drive from the latest complete ISO (v1.5.1 or newer)."
+    )
+    print(f"ERROR: {title}\n{body}", file=sys.stderr)
+    if not args.cli and (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
+        show_warning_dialog(title, body)
+    return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

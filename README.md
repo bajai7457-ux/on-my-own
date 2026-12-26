@@ -1,13 +1,20 @@
-# On Your Own Linux 1.5
+# On Your Own Linux 1.5.1
 
-A custom, beginner-friendly, gaming-ready **Debian Testing (`forky`, amd64)** live & installable Linux distribution featuring the **COSMIC desktop (`1.12.0`)**, **64-bit & 32-bit Mesa/Vulkan gaming stack**, **Steam + GameMode + MangoHud + `steam-devices` + `umu-launcher 1.4.4`**, **WhiteSur GTK + Inter/JetBrains Mono + Aqua-inspired COSMIC styling**, **Brave Browser (sole default browser)**, and **`live-build`**.
+A custom, beginner-friendly, gaming-ready **Debian Testing (`forky`, amd64)** live & installable Linux distribution featuring **offline UEFI & BIOS Calamares installation**, the **COSMIC desktop (`1.12.0`)**, **64-bit & 32-bit Mesa/Vulkan gaming stack**, **Steam + GameMode + MangoHud + `steam-devices` + `umu-launcher 1.4.4`**, **WhiteSur GTK + Inter/JetBrains Mono + Aqua-inspired COSMIC styling**, **Brave Browser (sole default browser)**, and **`live-build`**.
 
-> **Public Download (no login required):** [GitHub Releases — Latest (`v1.5`)](https://github.com/bajai7457-ux/on-my-own/releases/latest)
-> *(Because GitHub Releases limits individual files to 2 GiB, download all `on-your-own-1.5-amd64.iso.part-*` files + `.sha256` and combine them using the instructions on the Release page.)*
+> **Public Download (no login required):** [GitHub Releases — Latest (`v1.5.1`)](https://github.com/bajai7457-ux/on-my-own/releases/latest)
+> *(Because GitHub Releases limits individual files to 2 GiB, download all `on-your-own-1.5.1-amd64.iso.part-*` files + `.sha256` and combine them using the instructions on the Release page.)*
 
 > **Safety Warning:** Always test newly built `.iso` images inside **QEMU** or **VirtualBox** first. Flashing an ISO to a USB drive or running the Calamares installer on a physical disk will **permanently erase all data** on the selected drive.
 
 ---
+
+## Fixed in 1.5.1 (Offline Installation — UEFI & BIOS)
+
+- **Local flat APT repository on the ISO root (`/oyo-apt`, 0 bytes added to SquashFS):** Includes `grub-efi`, `grub-efi-amd64`, `grub-efi-amd64-bin`, `grub-efi-amd64-signed`, `grub-efi-amd64-unsigned`, `shim-signed`, `shim-signed-common`, `shim-unsigned`, `shim-helpers-amd64-signed`, `efibootmgr`, `grub-pc`, `grub-pc-bin`, `grub2-common`, `grub-common`, and all recursive transitive dependencies (SHA-256 verified against `forky/main amd64`).
+- **Offline `calamares-bootloader-config` & `calamares-sources-media`:** Removed Debian's hardcoded `trixie` source and network-only `apt-get install`; bootloader packages install strictly from `file:<medium>/oyo-apt ./` when offline, with zero DNS hangs.
+- **Kept UEFI fallback boot fix:** Preserved `grub-install --removable --no-nvram --force` and `EFI/BOOT/grub.cfg` generation for fresh UEFI variables / NVRAM-less systems.
+- **Pre-partition safety check (`/usr/local/bin/oyo-check-install-ready`):** Wraps `/usr/bin/calamares-install-debian` so if both the offline repo and internet are unavailable, installation stops with a clear warning dialog **before** partitioning touches any disk.
 
 ## New in 1.5 (Gaming Out of the Box)
 

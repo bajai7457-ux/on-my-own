@@ -54,6 +54,163 @@ fi
 # Ensure Calamares brand icon & logo exist and are world-readable
 chmod -R a+rX /etc/calamares/branding/on-your-own || true
 
+# Replace Debian's hardcoded "trixie" sources-media helper so it mounts the live medium
+# cleanly, registers our flat offline bootloader repo (oyo-apt) if present, and never
+# hangs on DNS with an unscoped `apt-get update` when offline.
+if [ -f /usr/share/calamares/helpers/calamares-sources-media ]; then
+    cat <<'EOF' > /usr/share/calamares/helpers/calamares-sources-media
+#!/bin/sh
+set -e
+
+CHROOT=$(mount | grep proc | grep calamares | awk '{print $3}' | sed -e "s#/proc##g" | head -n 1)
+if [ -z "$CHROOT" ]; then
+    echo "calamares-sources-media: could not detect target chroot" >&2
+    exit 0
+fi
+
+MEDIUM_PATH=""
+for cand in /run/live/medium /run/initramfs/live /cdrom /lib/live/mount/medium; do
+    if [ -d "$cand" ] && { [ -d "$cand/live" ] || [ -d "$cand/oyo-apt" ]; }; then
+        MEDIUM_PATH="$cand"
+        break
+    fi
+done
+
+if [ "$1" = "-u" ]; then
+    rm -f "$CHROOT/etc/apt/sources.list.d/on-your-own-local.list" \
+          "$CHROOT/etc/apt/sources.list.d/debian-live-media.list"
+    if [ -n "$MEDIUM_PATH" ] && mountpoint -q "$CHROOT$MEDIUM_PATH" 2>/dev/null; then
+        umount "$CHROOT$MEDIUM_PATH" || umount -l "$CHROOT$MEDIUM_PATH" || true
+    fi
+    exit 0
+fi
+
+if [ -n "$MEDIUM_PATH" ]; then
+    mkdir -p "$CHROOT$MEDIUM_PATH"
+    if ! mountpoint -q "$CHROOT$MEDIUM_PATH" 2>/dev/null; then
+        mount --bind "$MEDIUM_PATH" "$CHROOT$MEDIUM_PATH" || true
+    fi
+    if [ -f "$MEDIUM_PATH/oyo-apt/Packages.gz" ] || [ -f "$MEDIUM_PATH/oyo-apt/Packages" ]; then
+        printf 'deb [trusted=yes] file:%s/oyo-apt ./\n' "$MEDIUM_PATH" > "$CHROOT/etc/apt/sources.list.d/on-your-own-local.list"
+    fi
+fi
+
+exit 0
+EOF
+    chmod 0755 /usr/share/calamares/helpers/calamares-sources-media
+fi
+
+# Replace Debian's online-only calamares-bootloader-config helper so UEFI (grub-efi,
+# shim-signed, efibootmgr) and BIOS (grub-pc) install cleanly from the ISO's flat
+# offline APT repository (oyo-apt) when present, without requiring internet access.
+if [ -f /usr/share/calamares/helpers/calamares-bootloader-config ]; then
+    cat <<'EOF' > /usr/share/calamares/helpers/calamares-bootloader-config
+#!/bin/sh
+set -e
+
+CHROOT=$(mount | grep proc | grep calamares | awk '{print $3}' | sed -e "s#/proc##g" | head -n 1)
+if [ -z "$CHROOT" ]; then
+    echo "calamares-bootloader-config: ERROR: could not detect target chroot" >&2
+    exit 2
+fi
+
+MEDIUM_PATH=""
+for cand in /run/live/medium /run/initramfs/live /cdrom /lib/live/mount/medium; do
+    if [ -f "$cand/oyo-apt/Packages.gz" ] || [ -f "$cand/oyo-apt/Packages" ]; then
+        MEDIUM_PATH="$cand"
+        break
+    fi
+done
+
+DID_MOUNT=0
+TMP_LIST=""
+TMP_LISTS_DIR=""
+cleanup() {
+    if [ -n "$TMP_LIST" ]; then
+        rm -f "$CHROOT$TMP_LIST" 2>/dev/null || true
+    fi
+    if [ -n "$TMP_LISTS_DIR" ]; then
+        rm -rf "$CHROOT$TMP_LISTS_DIR" 2>/dev/null || true
+    fi
+    if [ "$DID_MOUNT" -eq 1 ] && [ -n "$MEDIUM_PATH" ]; then
+        umount "$CHROOT$MEDIUM_PATH" 2>/dev/null || umount -l "$CHROOT$MEDIUM_PATH" 2>/dev/null || true
+    fi
+}
+trap cleanup EXIT
+
+apt_install_pkgs() {
+    if [ -n "$MEDIUM_PATH" ]; then
+        echo "I: [On Your Own] Installing bootloader packages offline from $MEDIUM_PATH/oyo-apt: $*"
+        mkdir -p "$CHROOT$MEDIUM_PATH"
+        if [ ! -f "$CHROOT$MEDIUM_PATH/oyo-apt/Packages.gz" ] && [ ! -f "$CHROOT$MEDIUM_PATH/oyo-apt/Packages" ]; then
+            mount --bind "$MEDIUM_PATH" "$CHROOT$MEDIUM_PATH"
+            DID_MOUNT=1
+        fi
+        TMP_LIST="/tmp/oyo-offline-boot.list"
+        TMP_LISTS_DIR="/tmp/oyo-offline-lists"
+        mkdir -p "$CHROOT$TMP_LISTS_DIR/partial"
+        printf 'deb [trusted=yes] file:%s/oyo-apt ./\n' "$MEDIUM_PATH" > "$CHROOT$TMP_LIST"
+        chroot "$CHROOT" apt-get -q \
+            -o Dir::Etc::sourcelist="$TMP_LIST" \
+            -o Dir::Etc::sourceparts=- \
+            -o Dir::State::lists="$TMP_LISTS_DIR" \
+            -o APT::Get::List-Cleanup=0 \
+            update
+        DEBIAN_FRONTEND=noninteractive chroot "$CHROOT" apt-get -y --no-install-recommends \
+            -o Dir::Etc::sourcelist="$TMP_LIST" \
+            -o Dir::Etc::sourceparts=- \
+            -o Dir::State::lists="$TMP_LISTS_DIR" \
+            -o APT::Get::List-Cleanup=0 \
+            install "$@"
+    else
+        echo "W: [On Your Own] Offline oyo-apt repo not found; falling back to online APT for: $*" >&2
+        DEBIAN_FRONTEND=noninteractive chroot "$CHROOT" apt-get -y --no-install-recommends install "$@"
+    fi
+}
+
+# Preserve Debian LUKS keyfile handling when encrypted root is selected
+if [ -f "$CHROOT/etc/crypttab" ] && grep -q "luks" "$CHROOT/etc/crypttab"; then
+    echo "I: [On Your Own] LUKS root detected; ensuring initramfs cryptsetup packages..."
+    if [ -d "$CHROOT/etc/initramfs-tools/conf.d" ]; then
+        echo "UMASK=0077" > "$CHROOT/etc/initramfs-tools/conf.d/calamares-safe-initramfs.conf"
+    fi
+    if ! chroot "$CHROOT" dpkg-query -W -f='${Status}\n' cryptsetup-initramfs 2>/dev/null | grep -q "install ok installed"; then
+        apt_install_pkgs cryptsetup-initramfs cryptsetup keyutils || true
+    fi
+fi
+
+# Install UEFI or BIOS bootloader packages offline
+if [ -d /sys/firmware/efi/efivars ]; then
+    echo "I: [On Your Own] UEFI mode detected; installing grub-efi, shim-signed, efibootmgr..."
+    apt_install_pkgs grub-efi grub-efi-amd64 grub-efi-amd64-bin grub-efi-amd64-signed shim-signed efibootmgr
+else
+    echo "I: [On Your Own] Legacy BIOS mode detected; installing grub-pc..."
+    apt_install_pkgs grub-pc
+fi
+
+# Preserve os-prober enablement and regenerate GRUB config
+if [ -f "$CHROOT/etc/default/grub" ]; then
+    sed -i "s/#GRUB_DISABLE_OS_PROBER=false/# OS_PROBER re-enabled by Debian Calamares installation:\nGRUB_DISABLE_OS_PROBER=false/g" "$CHROOT/etc/default/grub"
+fi
+chroot "$CHROOT" /usr/sbin/update-grub
+EOF
+    chmod 0755 /usr/share/calamares/helpers/calamares-bootloader-config
+fi
+
+# Wrap /usr/bin/calamares-install-debian so readiness is verified BEFORE partitioning
+if [ -f /usr/bin/calamares-install-debian ] && [ ! -f /usr/bin/calamares-install-debian.orig ]; then
+    mv /usr/bin/calamares-install-debian /usr/bin/calamares-install-debian.orig
+    cat <<'EOF' > /usr/bin/calamares-install-debian
+#!/bin/sh
+# On Your Own pre-partition check: verify offline bootloader repo or network
+if [ -x /usr/local/bin/oyo-check-install-ready ]; then
+    /usr/local/bin/oyo-check-install-ready || exit $?
+fi
+exec /usr/bin/calamares-install-debian.orig "$@"
+EOF
+    chmod 0755 /usr/bin/calamares-install-debian
+fi
+
 # Fix Calamares UEFI fallback bootloader bug:
 # Upstream bootloader/main.py only runs shutil.copy2(grubx64.efi -> BOOTX64.EFI)
 # without running `grub-install --removable` or creating EFI/BOOT/grub.cfg.

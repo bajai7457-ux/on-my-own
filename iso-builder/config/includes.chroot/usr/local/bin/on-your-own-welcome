@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# On Your Own 1.5 — Welcome App (GTK 3)
+# On Your Own 1.5.1 — Welcome App (GTK 3)
 import json
 import os
 import shutil
@@ -238,7 +238,7 @@ class WelcomeWindow(Gtk.Window):
             header.pack_start(Gtk.Image.new_from_pixbuf(pixbuf), False, False, 0)
 
         titles = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
-        t_lbl = Gtk.Label(label="Welcome to On Your Own 1.5", xalign=0)
+        t_lbl = Gtk.Label(label="Welcome to On Your Own 1.5.1", xalign=0)
         t_lbl.get_style_context().add_class("title-label")
         s_lbl = Gtk.Label(
             label="Debian Testing (forky)  •  COSMIC Desktop  •  Gaming Ready (Steam, Proton, GameMode, MangoHud)",
