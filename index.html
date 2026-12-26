@@ -1,0 +1,11 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>On Your Own Linux — Signed APT Repository</title></head>
+<body style="font-family:system-ui,sans-serif;max-width:760px;margin:40px auto;line-height:1.5;padding:0 16px;">
+<h1>On Your Own Linux — Signed APT Repository</h1>
+<p>Latest published version: <strong>1.5.9-1</strong></p>
+<h2>One-time setup for existing On Your Own installs</h2>
+<pre style="background:#0d1321;color:#e5eefc;padding:14px;border-radius:8px;overflow:auto;">sudo mkdir -p /etc/apt/keyrings && sudo curl -fsSL https://bajai7457-ux.github.io/on-my-own/on-your-own-archive-keyring.gpg -o /etc/apt/keyrings/on-your-own-archive-keyring.gpg && sudo curl -fsSL https://bajai7457-ux.github.io/on-my-own/on-your-own.sources -o /etc/apt/sources.list.d/on-your-own.sources && sudo apt update && sudo apt install -y on-your-own-meta</pre>
+<h2>Regular updates</h2>
+<pre style="background:#0d1321;color:#e5eefc;padding:14px;border-radius:8px;">sudo apt update &amp;&amp; sudo apt upgrade</pre>
+</body></html>

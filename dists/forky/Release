@@ -1,0 +1,32 @@
+Architectures: amd64 all
+Codename: forky
+Components: main
+Date: Sat, 26 Dec 2026 08:32:43 +0000
+Description: Signed APT repository for On Your Own Linux scripts, settings, and branding
+Label: On Your Own Official Repository
+Origin: On Your Own
+Suite: forky
+MD5Sum:
+ 5f644819e4ab27647691e6493b9c737a              257 Release
+ b52a8a941e3fac30083d5c788fb1cc4e             3829 main/binary-all/Packages
+ 1d6b56a7e725044b6d6d33aa258fd26a             1503 main/binary-all/Packages.gz
+ b52a8a941e3fac30083d5c788fb1cc4e             3829 main/binary-amd64/Packages
+ 1d6b56a7e725044b6d6d33aa258fd26a             1503 main/binary-amd64/Packages.gz
+SHA1:
+ cc610c9afea7cf4b99280242d0e2ea97177a845a              257 Release
+ 6a8bd1234e70aa51e32b44eb995456523bb397ef             3829 main/binary-all/Packages
+ 203bad56b74fa6bbbcaa296d1227f7575a388292             1503 main/binary-all/Packages.gz
+ 6a8bd1234e70aa51e32b44eb995456523bb397ef             3829 main/binary-amd64/Packages
+ 203bad56b74fa6bbbcaa296d1227f7575a388292             1503 main/binary-amd64/Packages.gz
+SHA256:
+ d65444ab1c897f41dbed5f8da4c105bdc90a1d69753bcf3f96b62cdca7498c62              257 Release
+ 412bd074af233db9f560e32e7aab0a19d87ad75af5b30cc8442b5741107d4afb             3829 main/binary-all/Packages
+ e4476a0affb802e53b91aab1378d32be03e9da2a1cd377aace4078814d06d206             1503 main/binary-all/Packages.gz
+ 412bd074af233db9f560e32e7aab0a19d87ad75af5b30cc8442b5741107d4afb             3829 main/binary-amd64/Packages
+ e4476a0affb802e53b91aab1378d32be03e9da2a1cd377aace4078814d06d206             1503 main/binary-amd64/Packages.gz
+SHA512:
+ 9bf86c2b8c85cbcf2d654dca4ba38ceee8e07274dd70f0f9915fcde4e52e63a6e072fdcb3faa9a1a93d6a2e965649a9da12667712620a459608fdf5311f6ae12              257 Release
+ 9da188322694ee66e0c79b15dfbdeecd8f1c9f0dd8c3eada216a448c6f3c4df065d3ada4558b26c4c7d719bcf2c2a1ec48304071b2db7f75357c551e369e1c12             3829 main/binary-all/Packages
+ df4dc872fa09a6204ef4bfc44fdcdcce81168fe1f9b43e5c4f3a2f30e9baeabf18bb3d9352648e44e2124cdcd97576406a3b19bcb7e5f83551ec3a96aa106651             1503 main/binary-all/Packages.gz
+ 9da188322694ee66e0c79b15dfbdeecd8f1c9f0dd8c3eada216a448c6f3c4df065d3ada4558b26c4c7d719bcf2c2a1ec48304071b2db7f75357c551e369e1c12             3829 main/binary-amd64/Packages
+ df4dc872fa09a6204ef4bfc44fdcdcce81168fe1f9b43e5c4f3a2f30e9baeabf18bb3d9352648e44e2124cdcd97576406a3b19bcb7e5f83551ec3a96aa106651             1503 main/binary-amd64/Packages.gz
