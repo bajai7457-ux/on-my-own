@@ -45,12 +45,50 @@ jobs:
       - name: Build Debian Testing (forky) live-build Docker image
         run: docker build -t oyo-builder:forky -f Dockerfile.builder .
 
-      - name: Build versioned On Your Own .deb packages (1.6.0-1)
+      - name: Fetch exact signed On Your Own .deb packages (1.6.0-1) from GitHub Pages
         run: |
-          chmod 0755 scripts/build-debs.sh
-          mkdir -p iso-builder/config/packages.chroot
+          mkdir -p iso-builder/config/packages.chroot /tmp/oyo-fetch
           rm -f iso-builder/config/packages.chroot/on-your-own-*.deb
-          scripts/build-debs.sh 1.6.0-1 iso-builder/config/packages.chroot
+          BASE="https://bajai7457-ux.github.io/on-my-own"
+          KEYRING="packages-src/on-your-own-archive-keyring/etc/apt/keyrings/on-your-own-archive-keyring.gpg"
+          curl -fsSL "$BASE/dists/forky/Release" -o /tmp/oyo-fetch/Release
+          curl -fsSL "$BASE/dists/forky/Release.gpg" -o /tmp/oyo-fetch/Release.gpg
+          curl -fsSL "$BASE/dists/forky/InRelease" -o /tmp/oyo-fetch/InRelease
+          curl -fsSL "$BASE/dists/forky/main/binary-amd64/Packages" -o /tmp/oyo-fetch/Packages
+          gpgv --keyring "$KEYRING" /tmp/oyo-fetch/Release.gpg /tmp/oyo-fetch/Release
+          gpgv --keyring "$KEYRING" /tmp/oyo-fetch/InRelease
+          python3 - "$BASE" /tmp/oyo-fetch/Packages iso-builder/config/packages.chroot "1.6.0-1" <<'PYEOF'
+          import hashlib, os, sys, urllib.request
+          base, pkg_file, out_dir, want_ver = sys.argv[1:5]
+          want_pkgs = {
+              "on-your-own-archive-keyring",
+              "on-your-own-scripts",
+              "on-your-own-settings",
+              "on-your-own-branding",
+              "on-your-own-meta",
+          }
+          data = open(pkg_file, "r", encoding="utf-8").read()
+          found = set()
+          for stanza in data.strip().split("\n\n"):
+              rec = {}
+              for line in stanza.splitlines():
+                  if ": " in line and not line[0].isspace():
+                      k, v = line.split(": ", 1)
+                      rec[k] = v
+              if rec.get("Package") in want_pkgs and rec.get("Version") == want_ver:
+                  url = f"{base}/{rec['Filename']}"
+                  blob = urllib.request.urlopen(url, timeout=60).read()
+                  got = hashlib.sha256(blob).hexdigest()
+                  assert got == rec["SHA256"], f"SHA256 mismatch for {rec['Package']}: {got} != {rec['SHA256']}"
+                  dest = os.path.join(out_dir, os.path.basename(rec["Filename"]))
+                  open(dest, "wb").write(blob)
+                  print(f"OK: {os.path.basename(dest)} ({len(blob)} bytes, sha256={got[:12]}...)")
+                  found.add(rec["Package"])
+          missing = want_pkgs - found
+          if missing:
+              raise SystemExit(f"E: Missing {want_ver} packages on GitHub Pages: {sorted(missing)}")
+          PYEOF
+          rm -rf /tmp/oyo-fetch
           ls -lh iso-builder/config/packages.chroot/
 
       - name: Build On Your Own 1.6.0 ISO
