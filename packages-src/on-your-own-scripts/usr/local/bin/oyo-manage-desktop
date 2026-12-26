@@ -1,10 +1,138 @@
 #!/usr/bin/env bash
-# On Your Own — Add/Remove optional Desktop Environments (KDE Plasma or GNOME)
-# Intended for INSTALLED systems only; keeps COSMIC and cosmic-greeter as default.
+# On Your Own — Desktop Environment Installer, Switcher, Profile Isolator & Recovery Manager
+# Supports: COSMIC (default), GNOME, KDE Plasma, XFCE, and Cinnamon.
+# Intended for INSTALLED systems only. Never deletes personal files in /home/<user>/.
+#
+# Recovery from Ctrl+Alt+F3 if a new desktop fails:
+#   sudo oyo-manage-desktop rescue-cosmic
 set -uo pipefail
 
-MIN_FREE_BYTES=$((8 * 1024 * 1024 * 1024)) # 8 GiB
 LOG_FILE="/var/log/on-your-own-desktop-manager.log"
+STATE_FILE="/etc/on-your-own/current-desktop"
+BACKUP_ROOT="/var/backups/on-your-own-desktop"
+ALL_DMS=(cosmic-greeter.service greetd.service gdm3.service gdm.service sddm.service lightdm.service)
+
+# Desktop definitions (verified against Debian Testing / forky)
+de_label() {
+    case "$1" in
+        cosmic)   echo "COSMIC" ;;
+        gnome)    echo "GNOME" ;;
+        kde)      echo "KDE Plasma" ;;
+        xfce)     echo "XFCE" ;;
+        cinnamon) echo "Cinnamon" ;;
+        *)        echo "" ;;
+    esac
+}
+
+de_dm_unit() {
+    case "$1" in
+        cosmic)   echo "cosmic-greeter.service" ;;
+        gnome)    echo "gdm3.service" ;;
+        kde)      echo "sddm.service" ;;
+        xfce)     echo "lightdm.service" ;;
+        cinnamon) echo "lightdm.service" ;;
+    esac
+}
+
+de_dm_bin() {
+    case "$1" in
+        cosmic)   echo "/usr/bin/cosmic-greeter" ;;
+        gnome)    echo "/usr/sbin/gdm3" ;;
+        kde)      echo "/usr/bin/sddm" ;;
+        xfce)     echo "/usr/sbin/lightdm" ;;
+        cinnamon) echo "/usr/sbin/lightdm" ;;
+    esac
+}
+
+de_dm_name() {
+    case "$1" in
+        cosmic)   echo "cosmic-greeter" ;;
+        gnome)    echo "gdm3" ;;
+        kde)      echo "sddm" ;;
+        xfce)     echo "lightdm" ;;
+        cinnamon) echo "lightdm" ;;
+    esac
+}
+
+de_session_name() {
+    case "$1" in
+        cosmic)   echo "cosmic" ;;
+        gnome)    echo "gnome" ;;
+        kde)      echo "plasma" ;;
+        xfce)     echo "xfce" ;;
+        cinnamon) echo "cinnamon" ;;
+    esac
+}
+
+de_min_free_bytes() {
+    case "$1" in
+        gnome|kde)     echo $((8 * 1024 * 1024 * 1024)) ;; # 8 GiB
+        xfce|cinnamon) echo $((4 * 1024 * 1024 * 1024)) ;; # 4 GiB
+        cosmic)        echo 0 ;;
+    esac
+}
+
+de_marker_pkg() {
+    case "$1" in
+        cosmic)   echo "cosmic-session" ;;
+        gnome)    echo "gnome-core" ;;
+        kde)      echo "kde-plasma-desktop" ;;
+        xfce)     echo "xfce4" ;;
+        cinnamon) echo "cinnamon-core" ;;
+    esac
+}
+
+de_install_pkgs() {
+    case "$1" in
+        cosmic)
+            echo "cosmic-session cosmic-greeter cosmic-term cosmic-settings"
+            ;;
+        gnome)
+            echo "gnome-core gdm3 gnome-session gnome-shell gnome-control-center ptyxis adwaita-icon-theme xdg-desktop-portal-gnome"
+            ;;
+        kde)
+            echo "kde-plasma-desktop plasma-desktop plasma-workspace kwin-wayland kwin-x11 konsole systemsettings plasma-nm dolphin sddm sddm-theme-debian-breeze breeze breeze-gtk-theme xdg-desktop-portal-kde xserver-xorg xserver-xorg-input-all xauth xinit dbus-x11"
+            ;;
+        xfce)
+            echo "xfce4 xfce4-terminal xfce4-settings xfce4-session xfce4-panel xfwm4 xfdesktop4 greybird-gtk-theme network-manager-applet mate-polkit xdg-desktop-portal-gtk lightdm lightdm-gtk-greeter xserver-xorg xserver-xorg-input-all xauth xinit dbus-x11"
+            ;;
+        cinnamon)
+            echo "cinnamon-core cinnamon cinnamon-session cinnamon-control-center cinnamon-settings-daemon nemo muffin gnome-terminal xdg-desktop-portal-gtk lightdm lightdm-gtk-greeter slick-greeter xserver-xorg xserver-xorg-input-all xauth xinit dbus-x11"
+            ;;
+    esac
+}
+
+# Packages strictly owned by a desktop (excluding shared Xorg/D-Bus/core apps;
+# shared packages are ALSO dynamically protected across all installed desktops).
+de_remove_pkgs() {
+    case "$1" in
+        gnome)    echo "gnome-core gdm3 gnome-session gnome-shell gnome-control-center ptyxis xdg-desktop-portal-gnome" ;;
+        kde)      echo "kde-plasma-desktop plasma-desktop plasma-workspace kwin-wayland kwin-x11 konsole systemsettings plasma-nm dolphin sddm sddm-theme-debian-breeze breeze-gtk-theme xdg-desktop-portal-kde" ;;
+        xfce)     echo "xfce4 xfce4-terminal xfce4-settings xfce4-session xfce4-panel xfwm4 xfdesktop4 greybird-gtk-theme" ;;
+        cinnamon) echo "cinnamon-core cinnamon cinnamon-session cinnamon-control-center cinnamon-settings-daemon nemo muffin slick-greeter" ;;
+    esac
+}
+
+# Packages that MUST remain installed if a given desktop is installed
+de_required_runtime_pkgs() {
+    case "$1" in
+        cosmic)
+            echo "cosmic-session cosmic-greeter cosmic-comp cosmic-panel cosmic-term cosmic-settings cosmic-files greetd"
+            ;;
+        gnome)
+            echo "gnome-core gdm3 gnome-session gnome-shell gnome-control-center ptyxis gnome-keyring papers"
+            ;;
+        kde)
+            echo "kde-plasma-desktop plasma-desktop plasma-workspace kwin-wayland kwin-x11 konsole systemsettings plasma-nm sddm"
+            ;;
+        xfce)
+            echo "xfce4 xfce4-terminal xfce4-settings xfce4-session xfce4-panel xfwm4 xfdesktop4 lightdm lightdm-gtk-greeter xserver-xorg xserver-xorg-input-all xauth xinit dbus-x11"
+            ;;
+        cinnamon)
+            echo "cinnamon-core cinnamon cinnamon-session cinnamon-control-center cinnamon-settings-daemon nemo muffin gnome-terminal lightdm lightdm-gtk-greeter slick-greeter xserver-xorg xserver-xorg-input-all xauth xinit dbus-x11"
+            ;;
+    esac
+}
 
 is_live() {
     [ -d /run/live/medium ] || [ -e /run/live/rootfs/filesystem.squashfs ]
@@ -14,42 +142,56 @@ pkg_installed() {
     dpkg-query -W -f='${Status}\n' "$1" 2>/dev/null | grep -q "install ok installed"
 }
 
-keep_cosmic_greeter_default() {
-    echo "-> Keeping COSMIC Greeter (cosmic-greeter) as default login manager..."
-    if [ -f /usr/lib/systemd/system/cosmic-greeter.service ]; then
-        systemctl disable sddm.service gdm3.service gdm.service lightdm.service 2>/dev/null || true
-        ln -sf /usr/lib/systemd/system/cosmic-greeter.service /etc/systemd/system/display-manager.service
-        systemctl enable cosmic-greeter.service 2>/dev/null || true
-        echo "cosmic-greeter" > /etc/X11/default-display-manager 2>/dev/null || true
-    fi
-    if command -v debconf-set-selections >/dev/null 2>&1; then
-        printf "sddm shared/default-x-display-manager select cosmic-greeter\n" | debconf-set-selections 2>/dev/null || true
-        printf "gdm3 shared/default-x-display-manager select cosmic-greeter\n" | debconf-set-selections 2>/dev/null || true
-    fi
-    # Ensure COSMIC remains default graphical target & session
-    systemctl set-default graphical.target 2>/dev/null || true
-    if command -v update-alternatives >/dev/null 2>&1; then
-        update-alternatives --auto x-session-manager 2>/dev/null || true
-    fi
-    if [ -f /usr/share/wayland-sessions/cosmic.desktop ]; then
-        echo "-> Verified COSMIC session exists (/usr/share/wayland-sessions/cosmic.desktop)."
-    else
-        echo "ERROR: /usr/share/wayland-sessions/cosmic.desktop is missing!" >&2
-    fi
-    echo "-> Available login sessions:"
-    ls -1 /usr/share/wayland-sessions/*.desktop /usr/share/xsessions/*.desktop 2>/dev/null || true
+de_installed() {
+    local de="$1"
+    pkg_installed "$(de_marker_pkg "$de")"
 }
 
-check_free_space() {
-    local avail
-    avail="$(df -PB1 / | awk 'NR==2 {print $4}')"
-    local avail_gib
-    avail_gib="$(awk "BEGIN {printf \"%.1f\", ${avail}/1073741824}")"
-    echo "Free disk space on /: ${avail_gib} GiB (minimum required: 8.0 GiB)"
-    if [ "${avail:-0}" -lt "$MIN_FREE_BYTES" ]; then
-        echo "ERROR: Not enough free disk space on / (${avail_gib} GiB free, need at least 8.0 GiB)." >&2
-        exit 2
+de_session_exists() {
+    case "$1" in
+        cosmic)   [ -f /usr/share/wayland-sessions/cosmic.desktop ] ;;
+        gnome)    [ -f /usr/share/wayland-sessions/gnome.desktop ] ;;
+        kde)      [ -f /usr/share/wayland-sessions/plasma.desktop ] || [ -f /usr/share/xsessions/plasmax11.desktop ] || [ -f /usr/share/xsessions/plasma.desktop ] ;;
+        xfce)     [ -f /usr/share/xsessions/xfce.desktop ] ;;
+        cinnamon) [ -f /usr/share/xsessions/cinnamon.desktop ] || [ -f /usr/share/wayland-sessions/cinnamon-wayland.desktop ] ;;
+        *)        return 1 ;;
+    esac
+}
+
+current_desktop() {
+    if [ -f "$STATE_FILE" ]; then
+        local cur
+        cur="$(head -n 1 "$STATE_FILE" | tr -d '[:space:]')"
+        case "$cur" in
+            cosmic|gnome|kde|xfce|cinnamon) echo "$cur"; return 0 ;;
+        esac
     fi
+    local dm
+    dm="$(readlink -f /etc/systemd/system/display-manager.service 2>/dev/null || true)"
+    case "$dm" in
+        *gdm*)      echo "gnome" ;;
+        *sddm*)     echo "kde" ;;
+        *lightdm*)
+            if grep -qs "user-session=cinnamon" /etc/lightdm/lightdm.conf.d/50-oyo-session.conf 2>/dev/null; then
+                echo "cinnamon"
+            else
+                echo "xfce"
+            fi
+            ;;
+        *)          echo "cosmic" ;;
+    esac
+}
+
+detect_target_user() {
+    if [ -n "${OYO_TARGET_USER:-}" ] && id "$OYO_TARGET_USER" >/dev/null 2>&1; then
+        echo "$OYO_TARGET_USER"
+        return 0
+    fi
+    if [ -n "${SUDO_USER:-}" ] && [ "$SUDO_USER" != "root" ] && id "$SUDO_USER" >/dev/null 2>&1; then
+        echo "$SUDO_USER"
+        return 0
+    fi
+    awk -F: '$3 >= 1000 && $3 < 60000 && $1 != "nobody" {print $1; exit}' /etc/passwd
 }
 
 require_root() {
@@ -59,37 +201,399 @@ require_root() {
     fi
 }
 
+check_network() {
+    echo "-> Checking internet connectivity (deb.debian.org)..."
+    if curl -fsI --max-time 8 "http://deb.debian.org/debian/dists/forky/Release" >/dev/null 2>&1; then
+        echo "   Internet OK."
+        return 0
+    fi
+    echo "ERROR: Cannot reach http://deb.debian.org/debian. Connect to Wi-Fi or Ethernet and try again." >&2
+    exit 6
+}
+
+check_free_space() {
+    local de="$1"
+    local need
+    need="$(de_min_free_bytes "$de")"
+    local avail
+    avail="$(df -PB1 / | awk 'NR==2 {print $4}')"
+    local avail_gib need_gib
+    avail_gib="$(awk "BEGIN {printf \"%.1f\", ${avail}/1073741824}")"
+    need_gib="$(awk "BEGIN {printf \"%.1f\", ${need}/1073741824}")"
+    echo "-> Free disk space on /: ${avail_gib} GiB (minimum required for $(de_label "$de"): ${need_gib} GiB)"
+    if [ "${avail:-0}" -lt "$need" ]; then
+        echo "ERROR: Not enough free disk space on / (${avail_gib} GiB free, need at least ${need_gib} GiB)." >&2
+        exit 2
+    fi
+}
+
+backup_user_and_system_settings() {
+    local old_de="$1"
+    local new_de="$2"
+    local user
+    user="$(detect_target_user)"
+    mkdir -p "$BACKUP_ROOT"
+    local stamp
+    stamp="$(date +%Y%m%d-%H%M%S)"
+    local archive="${BACKUP_ROOT}/${stamp}-from-${old_de}-to-${new_de}.tar.gz"
+    local items=()
+    if [ -n "$user" ]; then
+        local home_dir
+        home_dir="$(getent passwd "$user" | cut -d: -f6)"
+        for rel in \
+            ".config/cosmic" \
+            ".config/gtk-3.0" \
+            ".config/gtk-4.0" \
+            ".config/dconf" \
+            ".config/xfce4" \
+            ".config/kwinrc" \
+            ".config/kdeglobals" \
+            ".config/plasma-org.kde.plasma.desktop-appletsrc" \
+            ".config/Trolltech.conf"; do
+            [ -e "${home_dir}/${rel}" ] && items+=("${home_dir}/${rel}")
+        done
+        [ -f "/var/lib/AccountsService/users/${user}" ] && items+=("/var/lib/AccountsService/users/${user}")
+    fi
+    [ -f /etc/X11/default-display-manager ] && items+=("/etc/X11/default-display-manager")
+    [ -f /etc/lightdm/lightdm.conf.d/50-oyo-session.conf ] && items+=("/etc/lightdm/lightdm.conf.d/50-oyo-session.conf")
+    [ -f /etc/sddm.conf.d/50-oyo-theme.conf ] && items+=("/etc/sddm.conf.d/50-oyo-theme.conf")
+    [ -f "$STATE_FILE" ] && items+=("$STATE_FILE")
+    if [ "${#items[@]}" -gt 0 ]; then
+        tar -czf "$archive" --absolute-names "${items[@]}" 2>/dev/null || true
+        chmod 0600 "$archive" 2>/dev/null || true
+        echo "-> Backed up desktop settings (personal files untouched) to: $archive"
+        # Retain last 10 backups
+        ls -1t "${BACKUP_ROOT}"/*.tar.gz 2>/dev/null | tail -n +11 | xargs -r rm -f
+    fi
+}
+
+write_default_gtk_profile() {
+    local de="$1"
+    local dst_dir="$2"
+    mkdir -p "$dst_dir/gtk-3.0" "$dst_dir/gtk-4.0"
+    case "$de" in
+        cosmic)
+            cat <<'EOF' > "$dst_dir/gtk-3.0/settings.ini"
+[Settings]
+gtk-theme-name=WhiteSur-Light
+gtk-font-name=Inter 10
+gtk-icon-theme-name=Papirus-Dark
+EOF
+            cat <<'EOF' > "$dst_dir/gtk-4.0/settings.ini"
+[Settings]
+gtk-font-name=Inter 10
+gtk-icon-theme-name=Papirus-Dark
+EOF
+            ;;
+        gnome)
+            cat <<'EOF' > "$dst_dir/gtk-3.0/settings.ini"
+[Settings]
+gtk-theme-name=Adwaita
+gtk-icon-theme-name=Adwaita
+gtk-font-name=Inter 10
+EOF
+            cat <<'EOF' > "$dst_dir/gtk-4.0/settings.ini"
+[Settings]
+gtk-icon-theme-name=Adwaita
+gtk-font-name=Inter 10
+EOF
+            ;;
+        kde)
+            cat <<'EOF' > "$dst_dir/gtk-3.0/settings.ini"
+[Settings]
+gtk-theme-name=Breeze
+gtk-icon-theme-name=breeze
+gtk-font-name=Noto Sans 10
+EOF
+            cat <<'EOF' > "$dst_dir/gtk-4.0/settings.ini"
+[Settings]
+gtk-icon-theme-name=breeze
+gtk-font-name=Noto Sans 10
+EOF
+            ;;
+        xfce)
+            cat <<'EOF' > "$dst_dir/gtk-3.0/settings.ini"
+[Settings]
+gtk-theme-name=Greybird
+gtk-icon-theme-name=Papirus-Dark
+gtk-font-name=Inter 10
+EOF
+            cat <<'EOF' > "$dst_dir/gtk-4.0/settings.ini"
+[Settings]
+gtk-icon-theme-name=Papirus-Dark
+gtk-font-name=Inter 10
+EOF
+            ;;
+        cinnamon)
+            cat <<'EOF' > "$dst_dir/gtk-3.0/settings.ini"
+[Settings]
+gtk-theme-name=Adwaita
+gtk-icon-theme-name=Papirus-Dark
+gtk-font-name=Inter 10
+EOF
+            cat <<'EOF' > "$dst_dir/gtk-4.0/settings.ini"
+[Settings]
+gtk-icon-theme-name=Papirus-Dark
+gtk-font-name=Inter 10
+EOF
+            ;;
+    esac
+}
+
+swap_isolated_desktop_profile() {
+    local old_de="$1"
+    local new_de="$2"
+    local user
+    user="$(detect_target_user)"
+    [ -z "$user" ] && return 0
+    local home_dir uid gid
+    home_dir="$(getent passwd "$user" | cut -d: -f6)"
+    uid="$(id -u "$user")"
+    gid="$(id -g "$user")"
+    local prof_root="${home_dir}/.local/share/on-your-own/desktop-profiles"
+    local old_dir="${prof_root}/${old_de}"
+    local new_dir="${prof_root}/${new_de}"
+
+    # 1) Save current desktop's GTK settings (and leave each DE's native dir untouched!)
+    if [ "$old_de" != "$new_de" ]; then
+        mkdir -p "${old_dir}/gtk-3.0" "${old_dir}/gtk-4.0"
+        [ -f "${home_dir}/.config/gtk-3.0/settings.ini" ] && cp -f "${home_dir}/.config/gtk-3.0/settings.ini" "${old_dir}/gtk-3.0/settings.ini"
+        [ -f "${home_dir}/.config/gtk-4.0/settings.ini" ] && cp -f "${home_dir}/.config/gtk-4.0/settings.ini" "${old_dir}/gtk-4.0/settings.ini"
+    fi
+
+    # 2) Ensure target desktop has its own isolated profile (never mixes themes/panels)
+    if [ ! -f "${new_dir}/gtk-3.0/settings.ini" ]; then
+        write_default_gtk_profile "$new_de" "$new_dir"
+    fi
+
+    # 3) Apply target desktop's isolated GTK settings (preserving all native DE dirs & personal files)
+    mkdir -p "${home_dir}/.config/gtk-3.0" "${home_dir}/.config/gtk-4.0"
+    cp -f "${new_dir}/gtk-3.0/settings.ini" "${home_dir}/.config/gtk-3.0/settings.ini"
+    [ -f "${new_dir}/gtk-4.0/settings.ini" ] && cp -f "${new_dir}/gtk-4.0/settings.ini" "${home_dir}/.config/gtk-4.0/settings.ini"
+    chown -R "${uid}:${gid}" "${prof_root}" "${home_dir}/.config/gtk-3.0" "${home_dir}/.config/gtk-4.0" 2>/dev/null || true
+    echo "-> Isolated theme/settings profile switched: ${old_de} -> ${new_de} (stored under ~/.local/share/on-your-own/desktop-profiles/)"
+}
+
+set_single_display_manager() {
+    local de="$1"
+    local target_unit target_bin target_name
+    target_unit="$(de_dm_unit "$de")"
+    target_bin="$(de_dm_bin "$de")"
+    target_name="$(de_dm_name "$de")"
+
+    local unit_path="/usr/lib/systemd/system/${target_unit}"
+    [ -f "$unit_path" ] || unit_path="/lib/systemd/system/${target_unit}"
+    if [ ! -f "$unit_path" ] && [ "$target_unit" = "gdm3.service" ]; then
+        for alt in /usr/lib/systemd/system/gdm.service /lib/systemd/system/gdm.service; do
+            if [ -f "$alt" ]; then
+                target_unit="gdm.service"
+                unit_path="$alt"
+                break
+            fi
+        done
+    fi
+    if [ ! -f "$unit_path" ]; then
+        echo "ERROR: Required display manager unit ${target_unit} is not installed!" >&2
+        exit 7
+    fi
+
+    echo "-> Configuring login manager: ${target_name} (${target_unit}) — disabling all others..."
+    for dm in "${ALL_DMS[@]}"; do
+        systemctl disable "$dm" 2>/dev/null || true
+    done
+    rm -f /etc/systemd/system/display-manager.service
+
+    # Resolve symlink target so display-manager.service points at the real unit file
+    unit_path="$(readlink -f "$unit_path")"
+    ln -sf "$unit_path" /etc/systemd/system/display-manager.service
+    systemctl enable "$(basename "$unit_path")" 2>/dev/null || true
+    systemctl daemon-reload 2>/dev/null || true
+
+    mkdir -p /etc/X11
+    echo "$target_bin" > /etc/X11/default-display-manager
+
+    if command -v debconf-set-selections >/dev/null 2>&1; then
+        printf "gdm3 shared/default-x-display-manager select %s\n" "$target_name" | debconf-set-selections 2>/dev/null || true
+        printf "sddm shared/default-x-display-manager select %s\n" "$target_name" | debconf-set-selections 2>/dev/null || true
+        printf "lightdm shared/default-x-display-manager select %s\n" "$target_name" | debconf-set-selections 2>/dev/null || true
+    fi
+
+    # Verify ONLY ONE display manager service is enabled!
+    local enabled_list=()
+    local seen_units=" "
+    for dm in "${ALL_DMS[@]}"; do
+        local state
+        state="$(systemctl is-enabled "$dm" 2>/dev/null || true)"
+        if [ "$state" = "enabled" ]; then
+            local real_dm
+            real_dm="$(basename "$(readlink -f "/usr/lib/systemd/system/${dm}" 2>/dev/null || echo "$dm")")"
+            if ! echo "$seen_units" | grep -q " ${real_dm} "; then
+                seen_units="${seen_units}${real_dm} "
+                enabled_list+=("$real_dm")
+            fi
+        fi
+    done
+    echo "-> Display manager symlink: $(readlink -f /etc/systemd/system/display-manager.service 2>/dev/null || echo unknown)"
+    echo "-> Enabled DM units: ${enabled_list[*]:-none}"
+    if [ "${#enabled_list[@]}" -gt 1 ]; then
+        echo "WARNING: Multiple DM units reported enabled: ${enabled_list[*]}" >&2
+    fi
+}
+
+configure_default_session() {
+    local de="$1"
+    local sess user
+    sess="$(de_session_name "$de")"
+    user="$(detect_target_user)"
+
+    # 1) AccountsService default session (used by GDM3, cosmic-greeter, SDDM, LightDM)
+    if [ -n "$user" ]; then
+        mkdir -p /var/lib/AccountsService/users
+        cat <<EOF > "/var/lib/AccountsService/users/${user}"
+[User]
+Session=${sess}
+XSession=${sess}
+SystemAccount=false
+EOF
+        chmod 0644 "/var/lib/AccountsService/users/${user}"
+        echo "-> Set default session for user '${user}' to '${sess}' in AccountsService."
+    fi
+
+    # 2) DM-specific session configs
+    case "$de" in
+        xfce)
+            mkdir -p /etc/lightdm/lightdm.conf.d
+            cat <<'EOF' > /etc/lightdm/lightdm.conf.d/50-oyo-session.conf
+[Seat:*]
+user-session=xfce
+greeter-session=lightdm-gtk-greeter
+EOF
+            ;;
+        cinnamon)
+            mkdir -p /etc/lightdm/lightdm.conf.d
+            local greeter="lightdm-gtk-greeter"
+            pkg_installed slick-greeter && greeter="slick-greeter"
+            cat <<EOF > /etc/lightdm/lightdm.conf.d/50-oyo-session.conf
+[Seat:*]
+user-session=cinnamon
+greeter-session=${greeter}
+EOF
+            ;;
+        kde)
+            mkdir -p /etc/sddm.conf.d /var/lib/sddm
+            cat <<'EOF' > /etc/sddm.conf.d/50-oyo-theme.conf
+[Theme]
+Current=debian-breeze
+EOF
+            local kde_sess="/usr/share/wayland-sessions/plasma.desktop"
+            [ -f "$kde_sess" ] || kde_sess="/usr/share/xsessions/plasmax11.desktop"
+            cat <<EOF > /var/lib/sddm/state.conf
+[Last]
+Session=${kde_sess}
+User=${user}
+EOF
+            if id sddm >/dev/null 2>&1; then
+                chown sddm:sddm /var/lib/sddm/state.conf 2>/dev/null || true
+            fi
+            ;;
+        cosmic)
+            if [ -x /usr/local/sbin/oyo-sync-greeter-bg ]; then
+                /usr/local/sbin/oyo-sync-greeter-bg || true
+            fi
+            ;;
+    esac
+
+    # Record active desktop
+    mkdir -p "$(dirname "$STATE_FILE")"
+    echo "$de" > "$STATE_FILE"
+    systemctl set-default graphical.target 2>/dev/null || true
+}
+
+build_protected_regex() {
+    local remove_de="$1"
+    local protected=(
+        "cosmic-.*"
+        "greetd"
+        "on-your-own-.*"
+        "network-manager"
+        "pipewire"
+        "pipewire-pulse"
+        "wireplumber"
+        "brave-browser"
+        "papers"
+        "sudo"
+        "systemd"
+    )
+    for other in cosmic gnome kde xfce cinnamon; do
+        [ "$other" = "$remove_de" ] && continue
+        if de_installed "$other"; then
+            for rp in $(de_required_runtime_pkgs "$other"); do
+                protected+=("$rp")
+            done
+        fi
+    done
+    local IFS='|'
+    echo "^(Remv|Purg) (${protected[*]})( |\$)"
+}
+
 safe_remove_pkgs() {
-    local label="$1"
-    shift
+    local remove_de="$1"
+    local label
+    label="$(de_label "$remove_de")"
+    local raw_targets=($(de_remove_pkgs "$remove_de"))
+
+    # Exclude any package explicitly required by COSMIC or any other installed desktop!
+    local keep_set=" "
+    for other in cosmic gnome kde xfce cinnamon; do
+        [ "$other" = "$remove_de" ] && continue
+        if de_installed "$other"; then
+            keep_set="${keep_set}$(de_required_runtime_pkgs "$other") "
+        fi
+    done
+
     local targets=()
-    for p in "$@"; do
+    for p in "${raw_targets[@]}"; do
+        if echo "$keep_set" | grep -q " ${p} "; then
+            echo "-> Keeping shared package '${p}' (required by another installed desktop)."
+            continue
+        fi
         if pkg_installed "$p"; then
             targets+=("$p")
         fi
     done
+
     if [ "${#targets[@]}" -eq 0 ]; then
-        echo "-> No target packages installed for $label."
+        echo "-> No removable packages uniquely owned by ${label}."
         return 0
     fi
-    echo "-> Checking removal plan (protecting all COSMIC packages): ${targets[*]}"
+
+    local protect_re
+    protect_re="$(build_protected_regex "$remove_de")"
+    echo "-> Checking removal plan (protecting COSMIC + all other installed desktops): ${targets[*]}"
     local sim_out
     sim_out="$(apt-get -s remove "${targets[@]}" 2>&1)"
-    if echo "$sim_out" | grep -qE '^Remv (cosmic-|greetd)'; then
-        echo "ERROR: Aborting $label removal because APT proposed removing COSMIC/greeter packages:" >&2
-        echo "$sim_out" | grep -E '^Remv (cosmic-|greetd)' >&2
+    if echo "$sim_out" | grep -qE "$protect_re"; then
+        echo "ERROR: Aborting ${label} removal because APT proposed removing protected packages:" >&2
+        echo "$sim_out" | grep -E "$protect_re" >&2
         exit 4
     fi
     DEBIAN_FRONTEND=noninteractive apt-get remove -y "${targets[@]}"
-    # Also guard autoremove so it can never drop COSMIC packages
+
     local auto_sim
     auto_sim="$(apt-get -s autoremove --purge 2>&1)"
-    if echo "$auto_sim" | grep -qE '^(Remv|Purg) (cosmic-|greetd)'; then
-        echo "WARNING: Skipping autoremove because it proposed touching COSMIC/greeter packages:" >&2
-        echo "$auto_sim" | grep -E '^(Remv|Purg) (cosmic-|greetd)' >&2
+    if echo "$auto_sim" | grep -qE "$protect_re"; then
+        echo "WARNING: Skipping autoremove to protect COSMIC / other installed desktops:" >&2
+        echo "$auto_sim" | grep -E "$protect_re" >&2
     else
         DEBIAN_FRONTEND=noninteractive apt-get autoremove -y --purge || true
     fi
+}
+
+print_recovery_note() {
+    echo ""
+    echo "If a desktop ever fails to load, press Ctrl+Alt+F3, log in, and run:"
+    echo "  sudo oyo-manage-desktop rescue-cosmic"
+    echo ""
 }
 
 ACTION="${1:-status}"
@@ -97,41 +601,111 @@ DE="${2:-}"
 
 case "$ACTION" in
     status)
-        if is_live; then
-            echo "MODE=live"
-        else
-            echo "MODE=installed"
-        fi
-        pkg_installed kde-plasma-desktop && echo "KDE=installed" || echo "KDE=absent"
-        pkg_installed gnome-core && echo "GNOME=installed" || echo "GNOME=absent"
-        [ -f /usr/share/wayland-sessions/gnome.desktop ] && echo "GNOME_SESSION=present" || echo "GNOME_SESSION=absent"
-        (ls /usr/share/wayland-sessions/plasma*.desktop /usr/share/xsessions/plasma*.desktop >/dev/null 2>&1) && echo "KDE_SESSION=present" || echo "KDE_SESSION=absent"
+        is_live && echo "MODE=live" || echo "MODE=installed"
+        echo "ACTIVE=$(current_desktop)"
+        for d in cosmic gnome kde xfce cinnamon; do
+            UP="$(echo "$d" | tr '[:lower:]' '[:upper:]')"
+            de_installed "$d" && echo "${UP}=installed" || echo "${UP}=absent"
+            de_session_exists "$d" && echo "${UP}_SESSION=present" || echo "${UP}_SESSION=absent"
+        done
         echo "FREE_BYTES=$(df -PB1 / | awk 'NR==2 {print $4}')"
         echo "DISPLAY_MANAGER=$(readlink -f /etc/systemd/system/display-manager.service 2>/dev/null || echo unknown)"
+        echo "ENABLED_DMS=$(for dm in "${ALL_DMS[@]}"; do st=$(systemctl is-enabled "$dm" 2>/dev/null || true); [ "$st" = "enabled" ] && printf '%s ' "$dm"; done)"
         exit 0
         ;;
+
     install)
         require_root
         if is_live; then
-            echo "ERROR: Add Desktop is only available on an installed On Your Own system, not the Live USB." >&2
+            echo "ERROR: Switch Desktop is only available on an installed On Your Own system, not the Live USB." >&2
             exit 3
         fi
         case "$DE" in
-            kde)   META="kde-plasma-desktop"; LABEL="KDE Plasma" ;;
-            gnome) META="gnome-core"; LABEL="GNOME" ;;
-            *)     echo "Usage: $0 install <kde|gnome>" >&2; exit 1 ;;
+            gnome|kde|xfce|cinnamon) ;;
+            cosmic)
+                echo "COSMIC is already installed. Use: sudo oyo-manage-desktop switch cosmic"
+                exit 0
+                ;;
+            *) echo "Usage: $0 install <gnome|kde|xfce|cinnamon> [--no-switch]" >&2; exit 1 ;;
+        esac
+        DO_SWITCH=1
+        [ "${3:-}" = "--no-switch" ] && DO_SWITCH=0
+        exec > >(tee -a "$LOG_FILE") 2>&1
+        LABEL="$(de_label "$DE")"
+        DM_NAME="$(de_dm_name "$DE")"
+        OLD_DE="$(current_desktop)"
+        echo "=== [$(date -Is)] Installing ${LABEL} (matching login manager: ${DM_NAME}) ==="
+        check_network
+        check_free_space "$DE"
+        backup_user_and_system_settings "$OLD_DE" "$DE"
+
+        # Preseed debconf so apt never leaves a conflicting DM selected
+        if command -v debconf-set-selections >/dev/null 2>&1; then
+            printf "gdm3 shared/default-x-display-manager select %s\n" "$DM_NAME" | debconf-set-selections 2>/dev/null || true
+            printf "sddm shared/default-x-display-manager select %s\n" "$DM_NAME" | debconf-set-selections 2>/dev/null || true
+            printf "lightdm shared/default-x-display-manager select %s\n" "$DM_NAME" | debconf-set-selections 2>/dev/null || true
+        fi
+
+        apt-get update
+        PKGS=($(de_install_pkgs "$DE"))
+        DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "${PKGS[@]}"
+
+        if ! de_session_exists "$DE"; then
+            echo "ERROR: Session file for ${LABEL} is missing after install!" >&2
+            exit 5
+        fi
+        if [ "$DO_SWITCH" -eq 1 ]; then
+            swap_isolated_desktop_profile "$OLD_DE" "$DE"
+            set_single_display_manager "$DE"
+            configure_default_session "$DE"
+        fi
+        echo "=== ${LABEL} installed and configured cleanly! ==="
+        print_recovery_note
+        ;;
+
+    switch)
+        require_root
+        if is_live; then
+            echo "ERROR: Switch Desktop is only available on an installed On Your Own system." >&2
+            exit 3
+        fi
+        case "$DE" in
+            cosmic|gnome|kde|xfce|cinnamon) ;;
+            *) echo "Usage: $0 switch <cosmic|gnome|kde|xfce|cinnamon>" >&2; exit 1 ;;
         esac
         exec > >(tee -a "$LOG_FILE") 2>&1
-        echo "=== [$(date -Is)] Installing $LABEL ($META) ==="
-        check_free_space
-        # Preseed display manager BEFORE apt runs so debconf never switches away from cosmic-greeter
-        printf "sddm shared/default-x-display-manager select cosmic-greeter\n" | debconf-set-selections 2>/dev/null || true
-        printf "gdm3 shared/default-x-display-manager select cosmic-greeter\n" | debconf-set-selections 2>/dev/null || true
-        apt-get update
-        DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "$META"
-        keep_cosmic_greeter_default
-        echo "=== $LABEL installed! Log out and click the session icon on the COSMIC login screen to switch. ==="
+        LABEL="$(de_label "$DE")"
+        if ! de_installed "$DE" || ! de_session_exists "$DE"; then
+            echo "ERROR: ${LABEL} is not installed yet. Install it first with: sudo oyo-manage-desktop install ${DE}" >&2
+            exit 5
+        fi
+        OLD_DE="$(current_desktop)"
+        echo "=== [$(date -Is)] Switching desktop: ${OLD_DE} -> ${DE} (${LABEL}) ==="
+        backup_user_and_system_settings "$OLD_DE" "$DE"
+        swap_isolated_desktop_profile "$OLD_DE" "$DE"
+        set_single_display_manager "$DE"
+        configure_default_session "$DE"
+        echo "=== Default desktop is now ${LABEL} (login manager: $(de_dm_name "$DE")). Restart to apply. ==="
+        print_recovery_note
         ;;
+
+    rescue-cosmic)
+        require_root
+        exec > >(tee -a "$LOG_FILE") 2>&1
+        echo "=== [$(date -Is)] Emergency recovery: returning to COSMIC (cosmic-greeter) ==="
+        OLD_DE="$(current_desktop)"
+        backup_user_and_system_settings "$OLD_DE" "cosmic"
+        swap_isolated_desktop_profile "$OLD_DE" "cosmic"
+        set_single_display_manager "cosmic"
+        configure_default_session "cosmic"
+        echo "-> Stopping other display managers and starting cosmic-greeter..."
+        for dm in gdm3.service gdm.service sddm.service lightdm.service; do
+            systemctl stop "$dm" 2>/dev/null || true
+        done
+        systemctl restart cosmic-greeter.service 2>/dev/null || systemctl start cosmic-greeter.service 2>/dev/null || true
+        echo "=== Recovered to COSMIC! Press Ctrl+Alt+F1 or Ctrl+Alt+F2 if needed, or reboot. ==="
+        ;;
+
     remove)
         require_root
         if is_live; then
@@ -139,37 +713,32 @@ case "$ACTION" in
             exit 3
         fi
         case "$DE" in
-            kde)
-                LABEL="KDE Plasma"
-                PKGS=(kde-plasma-desktop sddm plasma-desktop plasma-workspace plasma-session-x11 plasma-session-wayland)
-                ;;
-            gnome)
-                LABEL="GNOME"
-                PKGS=(gnome-core gdm3 gnome-session gnome-session-bin gnome-shell)
-                ;;
-            *)
-                echo "Usage: $0 remove <kde|gnome>" >&2
-                exit 1
-                ;;
+            gnome|kde|xfce|cinnamon) ;;
+            cosmic) echo "ERROR: COSMIC is the core On Your Own desktop and cannot be removed." >&2; exit 1 ;;
+            *) echo "Usage: $0 remove <gnome|kde|xfce|cinnamon>" >&2; exit 1 ;;
         esac
         exec > >(tee -a "$LOG_FILE") 2>&1
-        echo "=== [$(date -Is)] Removing $LABEL (${PKGS[*]}) ==="
-        safe_remove_pkgs "$LABEL" "${PKGS[@]}"
-        keep_cosmic_greeter_default
-        if [ "$DE" = "gnome" ] && [ -f /usr/share/wayland-sessions/gnome.desktop ]; then
-            echo "WARNING: /usr/share/wayland-sessions/gnome.desktop still present!" >&2
-            dpkg -S /usr/share/wayland-sessions/gnome.desktop 2>&1 || true
-            exit 5
+        LABEL="$(de_label "$DE")"
+        OLD_DE="$(current_desktop)"
+        echo "=== [$(date -Is)] Removing ${LABEL} ==="
+        # If removing the currently active desktop, switch safely back to COSMIC first!
+        if [ "$OLD_DE" = "$DE" ]; then
+            echo "-> ${LABEL} is currently active; switching default back to COSMIC first..."
+            backup_user_and_system_settings "$OLD_DE" "cosmic"
+            swap_isolated_desktop_profile "$OLD_DE" "cosmic"
+            set_single_display_manager "cosmic"
+            configure_default_session "cosmic"
         fi
-        if [ "$DE" = "kde" ] && ls /usr/share/wayland-sessions/plasma*.desktop /usr/share/xsessions/plasma*.desktop >/dev/null 2>&1; then
-            echo "WARNING: plasma session .desktop file still present!" >&2
-            dpkg -S /usr/share/wayland-sessions/plasma*.desktop /usr/share/xsessions/plasma*.desktop 2>&1 || true
-            exit 5
-        fi
-        echo "=== $LABEL removed cleanly! COSMIC and cosmic-greeter remain intact. ==="
+        safe_remove_pkgs "$DE"
+        # Re-affirm active desktop's DM symlink & session
+        CUR_AFTER="$(current_desktop)"
+        set_single_display_manager "$CUR_AFTER"
+        configure_default_session "$CUR_AFTER"
+        echo "=== ${LABEL} removed safely! COSMIC and all other installed desktops remain intact. ==="
         ;;
+
     *)
-        echo "Usage: $0 <status|install|remove> [kde|gnome]" >&2
+        echo "Usage: $0 <status|install|switch|remove|rescue-cosmic> [cosmic|gnome|kde|xfce|cinnamon]" >&2
         exit 1
         ;;
 esac

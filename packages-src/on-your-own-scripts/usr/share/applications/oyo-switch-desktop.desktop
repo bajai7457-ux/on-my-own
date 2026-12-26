@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=Switch Desktop
+GenericName=Desktop Environment Switcher
+Comment=Install, switch, or remove COSMIC, GNOME, KDE Plasma, XFCE, and Cinnamon
+Exec=/usr/local/bin/oyo-switch-desktop
+Icon=on-your-own
+Terminal=false
+Categories=System;Settings;
+StartupNotify=true

@@ -1,0 +1,260 @@
+#!/usr/bin/env python3
+"""On Your Own — Switch Desktop (GTK 3 GUI).
+
+Lets installed-system users choose between COSMIC (default), GNOME, KDE Plasma,
+XFCE, and Cinnamon. Downloads a desktop only when selected (after checking internet
+and free space), switches to the matching login manager (only one enabled), keeps
+each desktop's settings isolated with pre-switch backups, and asks "Restart now"
+or "Later".
+"""
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import urllib.request
+
+import gi
+gi.require_version("Gtk", "3.0")
+from gi.repository import Gtk, GLib
+
+DESKTOPS = [
+    ("cosmic",   "COSMIC",     "cosmic-greeter", 0.0, "Default On Your Own Wayland desktop (built in)"),
+    ("gnome",    "GNOME",      "GDM (gdm3)",     8.0, "Clean modern Wayland desktop (Ptyxis + GNOME Settings)"),
+    ("kde",      "KDE Plasma", "SDDM",           8.0, "Customizable desktop familiar to Windows users (Konsole + System Settings)"),
+    ("xfce",     "XFCE",       "LightDM",        4.0, "Fast, lightweight classic desktop (xfce4-terminal + Settings Manager)"),
+    ("cinnamon", "Cinnamon",   "LightDM",        4.0, "Traditional desktop with bottom panel & menu (gnome-terminal + Cinnamon Settings)"),
+]
+
+BACKEND = "/usr/local/bin/oyo-manage-desktop"
+
+
+def query_status():
+    res = subprocess.run([BACKEND, "status"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+    info = {}
+    for line in (res.stdout or "").splitlines():
+        if "=" in line:
+            k, v = line.split("=", 1)
+            info[k.strip()] = v.strip()
+    return info
+
+
+def check_internet():
+    try:
+        req = urllib.request.Request("http://deb.debian.org/debian/dists/forky/Release", method="HEAD")
+        with urllib.request.urlopen(req, timeout=6) as resp:
+            return 200 <= resp.status < 400
+    except Exception:
+        return False
+
+
+def find_terminal():
+    for term in ("cosmic-term", "konsole", "ptyxis", "xfce4-terminal", "gnome-terminal", "x-terminal-emulator"):
+        if shutil.which(term):
+            return term
+    return None
+
+
+def run_and_wait_in_terminal(script_body):
+    fd, path = tempfile.mkstemp(prefix="oyo-de-", suffix=".sh")
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        f.write(script_body)
+    os.chmod(path, 0o755)
+    term = find_terminal()
+    if term in ("cosmic-term", "gnome-terminal", "ptyxis"):
+        cmd = [term, "--", "sh", "-c", f'sh "{path}"; RC=$?; rm -f "{path}"; echo ""; printf "Press Enter to close... "; read -r _; exit $RC']
+    elif term in ("konsole", "xfce4-terminal"):
+        cmd = [term, "-e", "sh", "-c", f'sh "{path}"; RC=$?; rm -f "{path}"; echo ""; printf "Press Enter to close... "; read -r _; exit $RC']
+    else:
+        cmd = ["sh", path]
+    return subprocess.run(cmd, check=False).returncode
+
+
+class SwitchDesktopWindow(Gtk.Window):
+    def __init__(self):
+        super().__init__(title="Switch Desktop — On Your Own")
+        self.set_default_size(700, 560)
+        self.set_border_width(14)
+
+        root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        self.add(root)
+
+        hdr = Gtk.Label(xalign=0)
+        hdr.set_markup("<span size='large' weight='bold'>Switch Desktop</span>")
+        root.pack_start(hdr, False, False, 0)
+
+        self.sub_lbl = Gtk.Label(xalign=0)
+        self.sub_lbl.set_line_wrap(True)
+        root.pack_start(self.sub_lbl, False, False, 0)
+
+        self.list_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        sc = Gtk.ScrolledWindow()
+        sc.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        sc.add(self.list_box)
+        root.pack_start(sc, True, True, 0)
+
+        recovery_frame = Gtk.Frame(label="Emergency Recovery (Ctrl+Alt+F3)")
+        rec_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4, margin=8)
+        rec_lbl = Gtk.Label(
+            label="If a new desktop ever fails to load, press Ctrl+Alt+F3, log in, and run:\n"
+                  "    sudo oyo-manage-desktop rescue-cosmic\n"
+                  "Each desktop keeps its own theme/panel settings. Backups are saved in /var/backups/on-your-own-desktop/.",
+            xalign=0,
+        )
+        rec_lbl.set_line_wrap(True)
+        rec_lbl.set_selectable(True)
+        rec_box.pack_start(rec_lbl, False, False, 0)
+        recovery_frame.add(rec_box)
+        root.pack_start(recovery_frame, False, False, 0)
+
+        bottom = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        refresh_btn = Gtk.Button(label="Refresh")
+        refresh_btn.connect("clicked", lambda _b: self.reload())
+        bottom.pack_start(refresh_btn, False, False, 0)
+        close_btn = Gtk.Button(label="Close")
+        close_btn.connect("clicked", Gtk.main_quit)
+        bottom.pack_end(close_btn, False, False, 0)
+        root.pack_start(bottom, False, False, 0)
+
+        self.reload()
+
+    def reload(self):
+        for child in self.list_box.get_children():
+            self.list_box.remove(child)
+        info = query_status()
+        is_live = info.get("MODE") == "live"
+        active = info.get("ACTIVE", "cosmic")
+        free_bytes = int(info.get("FREE_BYTES", "0") or "0")
+        free_gib = free_bytes / (1024 ** 3)
+        dm = os.path.basename(info.get("DISPLAY_MANAGER", "unknown"))
+        if is_live:
+            self.sub_lbl.set_text(
+                "Live USB mode detected. Install On Your Own to your disk to download and switch desktops."
+            )
+        else:
+            self.sub_lbl.set_text(
+                f"Active default desktop: {active.upper()}  •  Login manager: {dm}  •  Free space on /: {free_gib:.1f} GiB"
+            )
+
+        for key, label, dm_label, need_gib, desc in DESKTOPS:
+            up = key.upper()
+            installed = info.get(up) == "installed"
+            is_active = (key == active)
+
+            frame = Gtk.Frame()
+            hb = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12, margin=10)
+            tv = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+            badge = "ACTIVE DEFAULT" if is_active else ("Installed" if installed else f"Not installed — needs {need_gib:.0f} GiB free")
+            title_lbl = Gtk.Label(xalign=0)
+            title_lbl.set_markup(f"<b>{GLib.markup_escape_text(label)}</b>   <small>[{GLib.markup_escape_text(badge)}]</small>")
+            d_lbl = Gtk.Label(label=f"{desc}\nLogin manager: {dm_label}", xalign=0)
+            d_lbl.set_line_wrap(True)
+            tv.pack_start(title_lbl, False, False, 0)
+            tv.pack_start(d_lbl, False, False, 0)
+            hb.pack_start(tv, True, True, 0)
+
+            btns = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+            if not is_live:
+                if installed and not is_active:
+                    sbtn = Gtk.Button(label="Switch to this")
+                    sbtn.connect("clicked", lambda _b, k=key, l=label: self.on_switch(k, l))
+                    btns.pack_start(sbtn, False, False, 0)
+                elif not installed:
+                    ibtn = Gtk.Button(label="Install & Switch")
+                    ibtn.set_sensitive(free_gib >= need_gib)
+                    ibtn.connect("clicked", lambda _b, k=key, l=label, ng=need_gib: self.on_install(k, l, ng))
+                    btns.pack_start(ibtn, False, False, 0)
+                if installed and key != "cosmic":
+                    rbtn = Gtk.Button(label="Remove")
+                    rbtn.connect("clicked", lambda _b, k=key, l=label: self.on_remove(k, l))
+                    btns.pack_start(rbtn, False, False, 0)
+            hb.pack_end(btns, False, False, 0)
+            frame.add(hb)
+            self.list_box.pack_start(frame, False, False, 0)
+        self.list_box.show_all()
+
+    def _error(self, title, body):
+        dlg = Gtk.MessageDialog(transient_for=self, flags=0, message_type=Gtk.MessageType.ERROR, buttons=Gtk.ButtonsType.CLOSE, text=title)
+        dlg.format_secondary_text(body)
+        dlg.run()
+        dlg.destroy()
+
+    def _ask_restart(self, label):
+        dlg = Gtk.MessageDialog(
+            transient_for=self,
+            flags=0,
+            message_type=Gtk.MessageType.QUESTION,
+            buttons=Gtk.ButtonsType.NONE,
+            text=f"{label} is now your default desktop",
+        )
+        dlg.format_secondary_text(
+            "Restart now to sign in with the matching login manager and isolated settings?\n\n"
+            "If the new desktop ever fails to load, press Ctrl+Alt+F3, log in, and run:\n"
+            "    sudo oyo-manage-desktop rescue-cosmic"
+        )
+        dlg.add_button("Later", Gtk.ResponseType.NO)
+        dlg.add_button("Restart now", Gtk.ResponseType.YES)
+        resp = dlg.run()
+        dlg.destroy()
+        if resp == Gtk.ResponseType.YES:
+            subprocess.Popen(["systemctl", "reboot"])
+
+    def on_install(self, key, label, need_gib):
+        free_gib = shutil.disk_usage("/").free / (1024 ** 3)
+        if free_gib < need_gib:
+            self._error("Not enough free disk space", f"{label} needs at least {need_gib:.1f} GiB free on / (you have {free_gib:.1f} GiB).")
+            return
+        if not check_internet():
+            self._error("No internet connection", "Cannot reach deb.debian.org. Connect to Wi-Fi or Ethernet and try again.")
+            return
+        rc = run_and_wait_in_terminal(
+            f"#!/bin/sh\necho '=== Installing {label} and matching login manager ==='\nsudo {BACKEND} install {key}\n"
+        )
+        self.reload()
+        if rc == 0:
+            self._ask_restart(label)
+        else:
+            self._error(f"Could not install {label}", f"Check /var/log/on-your-own-desktop-manager.log for details (exit code {rc}).")
+
+    def on_switch(self, key, label):
+        rc = run_and_wait_in_terminal(
+            f"#!/bin/sh\necho '=== Switching default desktop to {label} ==='\nsudo {BACKEND} switch {key}\n"
+        )
+        self.reload()
+        if rc == 0:
+            self._ask_restart(label)
+        else:
+            self._error(f"Could not switch to {label}", f"Check /var/log/on-your-own-desktop-manager.log for details (exit code {rc}).")
+
+    def on_remove(self, key, label):
+        dlg = Gtk.MessageDialog(
+            transient_for=self,
+            flags=0,
+            message_type=Gtk.MessageType.WARNING,
+            buttons=Gtk.ButtonsType.YES_NO,
+            text=f"Remove {label}?",
+        )
+        dlg.format_secondary_text(
+            "Your personal files will NEVER be deleted, and packages needed by COSMIC or any other installed desktop are protected."
+        )
+        resp = dlg.run()
+        dlg.destroy()
+        if resp != Gtk.ResponseType.YES:
+            return
+        rc = run_and_wait_in_terminal(
+            f"#!/bin/sh\necho '=== Removing {label} ==='\nsudo {BACKEND} remove {key}\n"
+        )
+        self.reload()
+        if rc != 0:
+            self._error(f"Could not remove {label}", f"Check /var/log/on-your-own-desktop-manager.log for details (exit code {rc}).")
+
+
+def main():
+    win = SwitchDesktopWindow()
+    win.connect("destroy", Gtk.main_quit)
+    win.show_all()
+    Gtk.main()
+
+
+if __name__ == "__main__":
+    main()

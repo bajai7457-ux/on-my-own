@@ -98,7 +98,7 @@ build_pkg \
 
 build_pkg \
     "on-your-own-scripts" \
-    "python3, python3-gi, gir1.2-gtk-3.0, desktop-file-utils, libnotify-bin" \
+    "python3, python3-gi, gir1.2-gtk-3.0, desktop-file-utils, libnotify-bin, curl" \
     "Helper scripts, Welcome app, and Proton Windows integration for On Your Own" \
     "Provides oyo-run-exe, oyo-windows-apps, the Welcome app, GPU/NVIDIA helpers, desktop manager, VLC launcher, and offline installer readiness check. Never modifies files under /home." \
     '#!/bin/sh
