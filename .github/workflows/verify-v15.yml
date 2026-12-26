@@ -110,12 +110,22 @@ jobs:
           sudo sh -c "{
             echo '===PROTON_RESULTS==='
             echo \"RC64=$RC64\"
+            ls -la '$HOME/Desktop/Proton Test/' 2>&1 || true
             cat '$HOME/Desktop/Proton Test/t64_ok.txt' 2>&1 || echo MISSING_T64
             echo \"RC32=$RC32\"
             cat '$HOME/Desktop/Proton Test/t32_ok.txt' 2>&1 || echo MISSING_T32
+            echo '===PROTON_LOGS==='
+            echo '--- p64.log ---'; cat /tmp/p64.log 2>&1 || true
+            echo '--- p32.log ---'; cat /tmp/p32.log 2>&1 || true
+            echo '--- exe-launcher ---'
+            ls -la '$HOME/.local/state/on-your-own/exe-launcher/' 2>&1 || true
+            for lf in '$HOME/.local/state/on-your-own/exe-launcher/'*.log; do
+              echo \"--- \$lf ---\"; tail -n 50 \"\$lf\" 2>&1 || true
+            done
             echo '===PROTON_DLLS_CHECK==='
             ls -la '$HOME/.local/share/Steam/compatibilitytools.d/' 2>&1 || true
-            find '$HOME/.local/share/Steam/compatibilitytools.d/' -maxdepth 5 -iname '*dxvk*' -o -iname '*vkd3d*' 2>/dev/null | head -n 30 || true
+            ls -la '$HOME/.local/share/umu/' 2>&1 || true
+            find '$HOME/.local/share/Steam/compatibilitytools.d/' -maxdepth 5 \( -iname '*dxvk*' -o -iname '*vkd3d*' -o -iname 'd3d11.dll' -o -iname 'd3d12.dll' \) 2>/dev/null | head -n 30 || true
             echo '===PROTON_END==='
           } > /dev/ttyS0"
 
