@@ -1,0 +1,403 @@
+name: Record Real 1080p30 Demo Video of AjaiCore v1.7 Candidate ISO
+
+on:
+  workflow_dispatch:
+    inputs:
+      iso_run_id:
+        description: "Workflow run ID containing artifact ajaicore-170-candidate-iso"
+        required: true
+        default: "51977298663"
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  record-ajaicore-v17:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    steps:
+      - name: Free disk space & check KVM
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          if [ -e /dev/kvm ]; then
+            echo "KVM=available" >> "$GITHUB_ENV"
+            sudo chmod 666 /dev/kvm
+          else
+            echo "KVM=unavailable" >> "$GITHUB_ENV"
+          fi
+
+      - name: Install QEMU, OVMF, Xvfb, openbox, ffmpeg, ImageMagick, mingw-w64 & fonts
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq qemu-system-x86 ovmf xvfb openbox ffmpeg imagemagick \
+            mingw-w64 fonts-dejavu-core
+
+      - name: Download & recombine candidate ajaicore-1.7-amd64.iso
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RUN_ID: ${{ inputs.iso_run_id }}
+        run: |
+          mkdir -p /tmp/demo17/dl /tmp/demo17/out /tmp/demo17/assets
+          gh run download "$RUN_ID" -R "${{ github.repository }}" -n ajaicore-170-candidate-iso -D /tmp/demo17/dl
+          cat /tmp/demo17/dl/ajaicore-1.7-amd64.iso.part-* > /tmp/demo17/ajaicore-1.7-amd64.iso
+          (cd /tmp/demo17 && cp /tmp/demo17/dl/ajaicore-1.7-amd64.iso.sha256 . && sha256sum -c ajaicore-1.7-amd64.iso.sha256)
+          rm -rf /tmp/demo17/dl
+
+      - name: Build safe test .exe, sample doc, runner script & empty 25 GiB disk
+        run: |
+          cat <<'CEOF' > /tmp/demo17/assets/hello_ajai.c
+          #include <stdio.h>
+          int main(void) {
+              FILE *f = fopen("ajaicore_demo_ok.txt", "w");
+              if (!f) return 2;
+              fprintf(f, "AjaiCore v1.7 Proton/umu-run Test OK!\n");
+              fclose(f);
+              printf("AjaiCore v1.7 Proton test OK!\n");
+              return 0;
+          }
+          CEOF
+          x86_64-w64-mingw32-gcc -O2 /tmp/demo17/assets/hello_ajai.c -o /tmp/demo17/assets/hello_ajai.exe
+
+          cat <<'TEOF' > /tmp/demo17/assets/ajaicore-doc.txt
+          AjaiCore Linux 1.7 (Debian Testing + COSMIC Desktop)
+
+          Real live session recorded at 1920x1080 30fps inside a KVM virtual machine.
+          Opened directly in LibreOffice Writer (native GTK3).
+          TEOF
+
+          cat <<'HEOF' > /tmp/demo17/assets/run_sections.sh
+          #!/usr/bin/env bash
+          set -uo pipefail
+          log_serial() { sudo sh -c "printf '%s\n' '$1' > /dev/ttyS0"; }
+
+          # Section 4: Welcome & Switch Desktop apps
+          log_serial "MARK|4|4/10  AjaiCore Welcome and Switch Desktop apps"
+          ajaicore-welcome >/dev/null 2>&1 &
+          sleep 4
+          log_serial "SNAP|s04_welcome"
+          pkill -f ajaicore-welcome || true
+          sleep 0.8
+
+          # Section 5: Apps (Brave, LibreOffice Writer, Files)
+          log_serial "MARK|5|5/10  Apps: Brave browser, LibreOffice Writer and Files"
+          mkdir -p "$HOME/Documents" "$HOME/WinTest"
+          cp /mnt/ajaicore-doc.txt "$HOME/Documents/"
+          cp /mnt/hello_ajai.exe "$HOME/WinTest/"
+
+          brave-browser --no-first-run --new-window "about:blank" >/dev/null 2>&1 &
+          sleep 7
+          log_serial "SNAP|s05_brave"
+          pkill -f brave || true
+          sleep 1
+
+          SAL_USE_VCLPLUGIN=gtk3 libreoffice --writer --norestore "$HOME/Documents/ajaicore-doc.txt" >/dev/null 2>&1 &
+          sleep 8
+          log_serial "SNAP|s05_libreoffice"
+          pkill -f soffice || true
+          sleep 1
+
+          cosmic-files "$HOME/Documents" >/dev/null 2>&1 &
+          sleep 3
+          log_serial "SNAP|s05_files"
+          pkill -f cosmic-files || true
+          sleep 0.8
+
+          # Section 6: Settings
+          log_serial "MARK|6|6/10  Settings: Appearance, Displays and Power"
+          cosmic-settings appearance >/dev/null 2>&1 &
+          sleep 3.5
+          log_serial "SNAP|s06_appearance"
+          pkill -f cosmic-settings || true
+          sleep 0.6
+          cosmic-settings displays >/dev/null 2>&1 &
+          sleep 3.5
+          log_serial "SNAP|s06_displays"
+          pkill -f cosmic-settings || true
+          sleep 0.6
+          cosmic-settings power >/dev/null 2>&1 &
+          sleep 3.5
+          log_serial "SNAP|s06_power"
+          pkill -f cosmic-settings || true
+          sleep 0.8
+
+          # Section 7: Proton (.exe via umu-run)
+          log_serial "MARK|7|7/10  Proton: running Windows .exe with umu-run"
+          echo "=== Running hello_ajai.exe with ajaicore-run-exe (Proton / umu-run) ==="
+          OYO_NO_NOTIFY=1 ajaicore-run-exe "$HOME/WinTest/hello_ajai.exe"
+          echo "Exit code: $?"
+          ls -la "$HOME/WinTest/"
+          cat "$HOME/WinTest/ajaicore_demo_ok.txt" 2>/dev/null || true
+          sleep 4
+          log_serial "SNAP|s07_proton"
+
+          # Section 8: Desktop switching app
+          log_serial "MARK|8|8/10  Desktop switching: Switch Desktop app (all 5 desktops)"
+          ajaicore-switch-desktop >/dev/null 2>&1 &
+          sleep 4
+          log_serial "SNAP|s08_switch_desktop"
+          pkill -f ajaicore-switch-desktop || true
+          sleep 0.8
+
+          # Section 9: Calamares installer walkthrough
+          log_serial "MARK|9|9/10  Calamares installer: Welcome to AjaiCore"
+          export QT_AUTO_SCREEN_SCALE_FACTOR=1
+          xhost +si:localuser:root >/dev/null 2>&1 || true
+          sudo -E env DISPLAY="${DISPLAY:-:0}" WAYLAND_DISPLAY="${WAYLAND_DISPLAY:-wayland-1}" XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/1000}" \
+            calamares >/tmp/cal_demo.log 2>&1 &
+          sleep 6
+          log_serial "SNAP|s09_cal_welcome"
+          log_serial "CAL_NEXT|1"; sleep 3.5; log_serial "SNAP|s09_cal_location"
+          log_serial "CAL_NEXT|2"; sleep 3.5; log_serial "SNAP|s09_cal_keyboard"
+          log_serial "CAL_NEXT|3"; sleep 4.0; log_serial "SNAP|s09_cal_partition"
+          pkill -f calamares || true
+          sleep 1.2
+
+          # Section 10: Shut down
+          log_serial "MARK|10|10/10  Shut down"
+          sleep 2
+          log_serial "DEMO_POWEROFF"
+          sudo poweroff
+          HEOF
+
+          chmod 0755 /tmp/demo17/assets/run_sections.sh
+          truncate -s 64M /tmp/demo17/assets.img
+          mkfs.ext4 -q -F -L demo17 /tmp/demo17/assets.img
+          mkdir -p /tmp/demo17/mnt
+          sudo mount -o loop /tmp/demo17/assets.img /tmp/demo17/mnt
+          sudo cp /tmp/demo17/assets/* /tmp/demo17/mnt/
+          sudo chmod 0755 /tmp/demo17/mnt/run_sections.sh
+          sudo umount /tmp/demo17/mnt
+          qemu-img create -f qcow2 /tmp/demo17/install-target.qcow2 25G
+
+      - name: Record real 1920x1080 30fps capture inside KVM
+        run: |
+          cat <<'PYEOF' > /tmp/demo17/ctl.py
+          import socket, sys, time
+          SOCK = "/tmp/demo17/qemu-mon.sock"
+          KEYMAP = {
+              " ": "spc", "\n": "ret", "-": "minus", "_": "shift-minus",
+              ".": "dot", "/": "slash", ":": "shift-semicolon", ";": "semicolon",
+              "=": "equal", ">": "shift-dot", "<": "shift-comma", "'": "apostrophe",
+              '"': "shift-apostrophe", ",": "comma", "\\": "backslash",
+              "|": "shift-backslash", "&": "shift-7", "$": "shift-4",
+              "~": "shift-grave_accent", "+": "shift-equal", "(": "shift-9",
+              ")": "shift-0", "[": "bracket_left", "]": "bracket_right",
+              "{": "shift-bracket_left", "}": "shift-bracket_right",
+              "!": "shift-1", "@": "shift-2", "#": "shift-3", "%": "shift-5",
+              "^": "shift-6", "*": "shift-8", "?": "shift-slash", "`": "grave_accent",
+          }
+          def cmd(line, wait=0.12):
+              for _ in range(8):
+                  try:
+                      s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                      s.settimeout(10); s.connect(SOCK)
+                      try: s.recv(4096)
+                      except Exception: pass
+                      s.sendall((line + "\n").encode()); time.sleep(wait)
+                      try: s.recv(4096)
+                      except Exception: pass
+                      s.close(); return
+                  except Exception as e:
+                      last = e; time.sleep(0.4)
+              raise last
+          def type_str(text, delay=0.03):
+              for ch in text:
+                  if ch in KEYMAP: k = KEYMAP[ch]
+                  elif ch.isupper(): k = "shift-" + ch.lower()
+                  else: k = ch
+                  cmd(f"sendkey {k}", wait=delay)
+          def ppm_info(path):
+              with open(path, "rb") as f: raw = f.read()
+              pos = 0; header = []
+              while len(header) < 3:
+                  nl = raw.index(b"\n", pos); tok = raw[pos:nl].strip(); pos = nl + 1
+                  if not tok.startswith(b"#"): header.append(tok)
+              w, h = map(int, header[1].split()); data = raw[pos:]
+              def px(x, y):
+                  i = (y * w + x) * 3; return (data[i], data[i+1], data[i+2])
+              uniq = set(); non_bg = 0; total = 0
+              for yy in range(40, h - 40, 80):
+                  for xx in range(40, w - 40, 120):
+                      p = px(xx, yy); uniq.add((p[0]//12, p[1]//12, p[2]//12)); total += 1
+                      if abs(p[0]-36)+abs(p[1]-36)+abs(p[2]-36) > 25: non_bg += 1
+              return w, h, len(uniq), (non_bg / max(1, total))
+          mode = sys.argv[1]
+          if mode == "dump": cmd(f"screendump {sys.argv[2]}", wait=0.7)
+          elif mode == "key": cmd(f"sendkey {sys.argv[2]}", wait=0.25)
+          elif mode == "type":
+              delay = float(sys.argv[4]) if len(sys.argv) > 4 else 0.03
+              type_str(sys.argv[2], delay=delay)
+              if len(sys.argv) > 3 and sys.argv[3] == "ret": cmd("sendkey ret", wait=0.25)
+          elif mode == "wait_greeter":
+              tmp = "/tmp/demo17/probe.ppm"
+              for s in range(int(sys.argv[2])):
+                  cmd(f"screendump {tmp}", wait=0.4)
+                  try:
+                      w, h, uniq, non_bg = ppm_info(tmp)
+                      if w >= 1024 and uniq >= 10 and non_bg > 0.30:
+                          print(f"GREETER_OK s={s} uniq={uniq}", flush=True); sys.exit(0)
+                  except Exception: pass
+                  time.sleep(2.0)
+              sys.exit(1)
+          elif mode == "quit": cmd("quit", wait=0.4)
+          PYEOF
+
+          cat <<'DRIVER' > /tmp/demo17/run_demo.sh
+          #!/usr/bin/env bash
+          set -uo pipefail
+          ISO="/tmp/demo17/ajaicore-1.7-amd64.iso"
+          RAW="/tmp/demo17/raw_capture.mp4"
+          MARKS="/tmp/demo17/out/marks.txt"
+          SERIAL="/tmp/demo17/out/serial.log"
+          OUT="/tmp/demo17/out"
+          CTL="python3 /tmp/demo17/ctl.py"
+          : > "$MARKS"; : > "$SERIAL"
+          KVM_FLAG=""
+          [ "${KVM:-}" = "available" ] && KVM_FLAG="-enable-kvm -cpu host"
+          openbox &
+          sleep 1
+          T0=$(python3 -c 'import time; print(f"{time.time():.3f}")')
+          mark() {
+            local num="$1" label="$2"
+            local now
+            now=$(python3 -c "import time; print(f'{max(0.0, time.time()-${T0}):.3f}')")
+            echo "${num}|${now}|${label}" | tee -a "$MARKS"
+          }
+          ffmpeg -y -loglevel error \
+            -f x11grab -framerate 30 -video_size 1920x1080 -i "$DISPLAY" \
+            -c:v libx264 -preset ultrafast -crf 22 -pix_fmt yuv420p \
+            "$RAW" &
+          FFPID=$!
+          sleep 0.5
+
+          mark 1 "1/10  Boot menu and AjaiCore loading screen"
+          rm -f /tmp/demo17/qemu-mon.sock
+          qemu-system-x86_64 $KVM_FLAG -m 8192 -smp 4 \
+            -device virtio-vga,xres=1920,yres=1080 \
+            -bios /usr/share/ovmf/OVMF.fd \
+            -cdrom "$ISO" -boot d \
+            -drive file=/tmp/demo17/assets.img,format=raw,if=virtio,readonly=on \
+            -drive file=/tmp/demo17/install-target.qcow2,format=qcow2,if=virtio \
+            -netdev user,id=net0 -device virtio-net-pci,netdev=net0 \
+            -audiodev none,id=snd0 -device ich9-intel-hda -device hda-duplex,audiodev=snd0 \
+            -usb -device usb-tablet \
+            -display gtk,full-screen=on,zoom-to-fit=on \
+            -serial file:"$SERIAL" \
+            -monitor unix:/tmp/demo17/qemu-mon.sock,server,nowait \
+            -no-reboot 2>"$OUT/qemu.err" &
+          QPID=$!
+          for i in $(seq 1 25); do [ -S /tmp/demo17/qemu-mon.sock ] && break; sleep 1; done
+          sleep 4; $CTL dump "$OUT/s01_grub.ppm"
+          sleep 26; $CTL dump "$OUT/s01_plymouth.ppm"
+          $CTL wait_greeter 90 || true
+          sleep 2
+
+          mark 2 "2/10  Login screen and AjaiCore COSMIC desktop"
+          $CTL dump "$OUT/s02_greeter.ppm"
+          $CTL type "live" ret 0.12
+          sleep 18
+          $CTL dump "$OUT/s02_desktop.ppm"
+          sleep 2
+
+          mark 3 "3/10  Terminal: cat /etc/os-release, hostname and kernel"
+          $CTL key alt-f4; sleep 1.5
+          $CTL key meta_l-t; sleep 2.5
+          $CTL type "cat /etc/os-release" ret 0.03; sleep 2.5
+          $CTL type "hostname && uname -r" ret 0.03; sleep 2.5
+          $CTL dump "$OUT/s03_terminal.ppm"
+          $CTL type "sudo mount -o ro /dev/vda /mnt && /mnt/run_sections.sh" ret 0.025
+
+          SEEN_MARKS=""; SEEN_SNAPS=""; SEEN_CAL=""
+          for tick in $(seq 1 360); do
+            if [ -f "$SERIAL" ]; then
+              while IFS= read -r line; do
+                line="${line%$'\r'}"
+                case "$line" in
+                  MARK\|*)
+                    id=$(echo "$line" | cut -d'|' -f2)
+                    lbl=$(echo "$line" | cut -d'|' -f3-)
+                    if ! echo "$SEEN_MARKS" | grep -q ":$id:"; then
+                      SEEN_MARKS="${SEEN_MARKS}:${id}:"
+                      mark "$id" "$lbl"
+                    fi
+                    ;;
+                  SNAP\|*)
+                    sn=$(echo "$line" | cut -d'|' -f2)
+                    if ! echo "$SEEN_SNAPS" | grep -q ":$sn:"; then
+                      SEEN_SNAPS="${SEEN_SNAPS}:${sn}:"
+                      $CTL dump "$OUT/${sn}.ppm" 2>/dev/null || true
+                    fi
+                    ;;
+                  CAL_NEXT\|*)
+                    cn=$(echo "$line" | cut -d'|' -f2)
+                    if ! echo "$SEEN_CAL" | grep -q ":$cn:"; then
+                      SEEN_CAL="${SEEN_CAL}:${cn}:"
+                      $CTL key alt-n 2>/dev/null || true
+                    fi
+                    ;;
+                  DEMO_POWEROFF)
+                    sleep 4
+                    break 2
+                    ;;
+                esac
+              done < "$SERIAL"
+            fi
+            kill -0 "$QPID" 2>/dev/null || break
+            sleep 1
+          done
+          for i in $(seq 1 20); do kill -0 "$QPID" 2>/dev/null || break; sleep 1; done
+          $CTL quit 2>/dev/null || true; wait "$QPID" 2>/dev/null || true
+          sleep 1
+          kill -INT "$FFPID" 2>/dev/null || true; wait "$FFPID" 2>/dev/null || true
+          END_T=$(python3 -c "import time; print(f'{time.time()-${T0}:.3f}')")
+          echo "END|${END_T}|done" | tee -a "$MARKS"
+          DRIVER
+          chmod 0755 /tmp/demo17/run_demo.sh
+          xvfb-run -a -s "-screen 0 1920x1080x24" /tmp/demo17/run_demo.sh
+          for f in /tmp/demo17/out/*.ppm; do [ -f "$f" ] && convert "$f" "${f%.ppm}.png" && rm -f "$f"; done
+
+      - name: Burn section captions & encode final 1920x1080 30fps H.264 MP4
+        run: |
+          python3 - <<'PYEOF'
+          import os, subprocess
+          marks = []
+          end_t = None
+          with open("/tmp/demo17/out/marks.txt") as f:
+              for line in f:
+                  parts = line.strip().split("|", 2)
+                  if len(parts) != 3: continue
+                  if parts[0] == "END": end_t = float(parts[1])
+                  else: marks.append((int(parts[0]), float(parts[1]), parts[2]))
+          font = "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"
+          filters = []
+          for i, (num, start, label) in enumerate(marks):
+              stop = marks[i + 1][1] if i + 1 < len(marks) else (end_t or start + 30.0)
+              safe = label.replace("\\", "\\\\").replace(":", "\\:").replace("'", "\\'")
+              filters.append(
+                  f"drawtext=fontfile={font}:text='{safe}':"
+                  f"fontsize=26:fontcolor=white:box=1:boxcolor=black@0.75:boxborderw=12:"
+                  f"x=28:y=52:enable='between(t,{start:.2f},{stop:.2f})'"
+              )
+          vf = ",".join(filters)
+          out_mp4 = "/tmp/demo17/out/ajaicore-1.7-demo-1080p30.mp4"
+          subprocess.run([
+              "ffmpeg", "-y", "-loglevel", "warning",
+              "-i", "/tmp/demo17/raw_capture.mp4",
+              "-vf", vf, "-r", "30",
+              "-c:v", "libx264", "-preset", "medium", "-crf", "23",
+              "-pix_fmt", "yuv420p", "-movflags", "+faststart", out_mp4
+          ], check=True)
+          print("FINAL_BYTES=", os.path.getsize(out_mp4))
+          PYEOF
+          ffprobe -v error -select_streams v:0 -show_entries stream=codec_name,pix_fmt,width,height,r_frame_rate,duration,nb_frames -of default=noprint_wrappers=1 /tmp/demo17/out/ajaicore-1.7-demo-1080p30.mp4
+          ls -lh /tmp/demo17/out/ajaicore-1.7-demo-1080p30.mp4
+
+      - name: Upload private v1.7 1080p30 demo artifact (NOT a public release yet)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ajaicore-1.7-demo-1080p30
+          path: /tmp/demo17/out/
+          retention-days: 14

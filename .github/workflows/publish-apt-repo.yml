@@ -126,7 +126,7 @@ jobs:
           <h1>AjaiCore Linux — Signed APT Repository</h1>
           <p>Latest published version: <strong>${{ steps.ver.outputs.deb_ver }}</strong></p>
           <h2>One-time setup for existing AjaiCore installs</h2>
-          <pre style="background:#0d1321;color:#e5eefc;padding:14px;border-radius:8px;overflow:auto;">sudo mkdir -p /etc/apt/keyrings && sudo curl -fsSL https://bajai7457-ux.github.io/on-my-own/on-your-own-archive-keyring.gpg -o /etc/apt/keyrings/on-your-own-archive-keyring.gpg && sudo curl -fsSL https://bajai7457-ux.github.io/on-my-own/on-your-own.sources -o /etc/apt/sources.list.d/on-your-own.sources && sudo apt update && sudo apt install -y on-your-own-meta</pre>
+          <pre style="background:#0d1321;color:#e5eefc;padding:14px;border-radius:8px;overflow:auto;">sudo mkdir -p /etc/apt/keyrings && sudo curl -fsSL https://bajai7457-ux.github.io/on-my-own/on-your-own-archive-keyring.gpg -o /etc/apt/keyrings/on-your-own-archive-keyring.gpg && sudo curl -fsSL https://bajai7457-ux.github.io/on-my-own/on-your-own.sources -o /etc/apt/sources.list.d/on-your-own.sources && sudo apt update && sudo apt install -y ajaicore-meta</pre>
           <h2>Regular updates</h2>
           <pre style="background:#0d1321;color:#e5eefc;padding:14px;border-radius:8px;">sudo apt update &amp;&amp; sudo apt upgrade</pre>
           </body></html>
