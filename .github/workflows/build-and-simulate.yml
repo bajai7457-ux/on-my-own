@@ -50,7 +50,7 @@ jobs:
           mkdir -p iso-builder/config/packages.chroot /tmp/oyo-fetch
           rm -f iso-builder/config/packages.chroot/on-your-own-*.deb
           BASE="https://bajai7457-ux.github.io/on-my-own"
-          KEYRING="packages-src/on-your-own-archive-keyring/etc/apt/keyrings/on-your-own-archive-keyring.gpg"
+          KEYRING="packages-src/ajaicore-archive-keyring/etc/apt/keyrings/on-your-own-archive-keyring.gpg"
           curl -fsSL "$BASE/dists/forky/Release" -o /tmp/oyo-fetch/Release
           curl -fsSL "$BASE/dists/forky/Release.gpg" -o /tmp/oyo-fetch/Release.gpg
           curl -fsSL "$BASE/dists/forky/InRelease" -o /tmp/oyo-fetch/InRelease

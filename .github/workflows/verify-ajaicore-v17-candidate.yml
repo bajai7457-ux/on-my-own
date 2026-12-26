@@ -1,7 +1,13 @@
 name: Build & Verify AjaiCore v1.7 Candidate (NO Tag, NO Release, NO Public APT Push)
 
 on:
-  workflow_dispatch: {}
+  workflow_dispatch:
+    inputs:
+      run_upgrade_job:
+        description: "Run test-upgrade-proton-de job"
+        required: false
+        type: boolean
+        default: true
 
 permissions:
   contents: read
@@ -26,12 +32,14 @@ jobs:
           fi
           df -h /
 
-      - name: Install live-build & ISO verification tools
+      - name: Install ISO verification & KVM tools
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq live-build debootstrap squashfs-tools xorriso syslinux-utils \
-            grub-efi-amd64-bin grub-pc-bin mtools dosfstools dpkg-dev apt-utils python3 curl jq \
+          sudo apt-get install -y -qq genisoimage xorriso dpkg-dev apt-utils python3 curl jq \
             qemu-system-x86 ovmf imagemagick
+
+      - name: Build Debian Testing (forky) live-build Docker image
+        run: docker build -t oyo-builder:forky -f Dockerfile.builder .
 
       - name: Build 10 candidate .deb packages (1.7.0-2) and stage canonical 5 for fresh ISO
         run: |
@@ -47,15 +55,16 @@ jobs:
       - name: Build candidate ajaicore-1.7-amd64.iso
         run: |
           mkdir -p iso-builder/out
-          chmod +x iso-builder/auto/config iso-builder/config/hooks/normal/*
-          (
-            cd iso-builder
-            sudo lb clean
-            sudo lb config
-            sudo lb build 2>&1 | tee out/build-1.7.0.log
-          )
+          chmod 0755 iso-builder/auto/config iso-builder/config/hooks/normal/0*.hook.* \
+                     iso-builder/config/includes.chroot/usr/local/lib/umu/umu-run
+          docker run --rm --privileged \
+            -v "${{ github.workspace }}/iso-builder:/work" \
+            oyo-builder:forky \
+            bash -eo pipefail -c 'lb clean && lb config && lb build 2>&1 | tee build-1.7.0.log'
           test -f iso-builder/live-image-amd64.hybrid.iso
-          cp iso-builder/live-image-amd64.hybrid.iso iso-builder/out/ajaicore-1.7-amd64.iso
+          sudo cp iso-builder/live-image-amd64.hybrid.iso iso-builder/out/ajaicore-1.7-amd64.iso
+          sudo cp iso-builder/build-1.7.0.log iso-builder/out/build-1.7.0.log
+          sudo chown "$(id -u):$(id -g)" iso-builder/out/ajaicore-1.7-amd64.iso iso-builder/out/build-1.7.0.log
           (cd iso-builder/out && sha256sum ajaicore-1.7-amd64.iso > ajaicore-1.7-amd64.iso.sha256)
           cat iso-builder/out/ajaicore-1.7-amd64.iso.sha256
 
@@ -417,6 +426,7 @@ jobs:
           retention-days: 14
 
   test-upgrade-proton-de:
+    if: ${{ inputs.run_upgrade_job != false }}
     runs-on: ubuntu-latest
     timeout-minutes: 65
 
