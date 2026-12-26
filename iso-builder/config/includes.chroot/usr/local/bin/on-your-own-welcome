@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-# On Your Own 1.4 — Welcome App (GTK 3)
+# On Your Own 1.5 — Welcome App (GTK 3)
+import json
 import os
 import shutil
 import subprocess
@@ -13,6 +14,14 @@ FLAG_FILE = os.path.expanduser("~/.config/on-your-own/welcome-disabled")
 LOGO_PATH = "/usr/share/pixmaps/on-your-own-logo.png"
 
 APP_GROUPS = [
+    (
+        "Gaming Extras (Flathub)",
+        [
+            ("Heroic Games Launcher (Epic & GOG)", "Play Epic Games, GOG & Amazon titles with Proton/Wine", "flatpak", "com.heroicgameslauncher.hgl"),
+            ("ProtonUp-Qt", "Manage GE-Proton versions for Steam, Heroic & Lutris", "flatpak", "net.davidotek.pupgui2"),
+            ("Prism Launcher", "Open-source Minecraft launcher", "flatpak", "org.prismlauncher.PrismLauncher"),
+        ],
+    ),
     (
         "Daily & Communication (Flathub)",
         [
@@ -34,25 +43,11 @@ APP_GROUPS = [
         ],
     ),
     (
-        "Gaming Extras (Flathub)",
-        [
-            ("Heroic Games Launcher", "Epic, GOG & Amazon games launcher", "flatpak", "com.heroicgameslauncher.hgl"),
-            ("ProtonUp-Qt", "Manage GE-Proton versions for Steam/Lutris", "flatpak", "net.davidotek.pupgui2"),
-            ("Prism Launcher", "Open-source Minecraft launcher", "flatpak", "org.prismlauncher.PrismLauncher"),
-        ],
-    ),
-    (
         "Creative Extras (Flathub)",
         [
             ("Blender", "3D modeling, sculpting, animation & VFX", "flatpak", "org.blender.Blender"),
             ("Krita", "Digital painting & illustration studio", "flatpak", "org.kde.krita"),
             ("Darktable", "RAW photo workflow & editing", "flatpak", "org.darktable.Darktable"),
-        ],
-    ),
-    (
-        "Optional Hardware Drivers",
-        [
-            ("NVIDIA Proprietary Driver", "Install nvidia-driver + firmware (NVIDIA GPUs only)", "apt", "nvidia-driver firmware-misc-nonfree linux-headers-amd64"),
         ],
     ),
 ]
@@ -118,7 +113,7 @@ headerbar button.titlebutton:hover,
 }
 .app-desc {
     font-size: 11px;
-    color: #94a3b8;
+    color: #9bb3d6;
 }
 .action-bar {
     background-color: #111a2e;
@@ -126,76 +121,113 @@ headerbar button.titlebutton:hover,
     padding: 12px 18px;
 }
 button.primary-btn {
-    background: #0284c7;
+    background-image: none;
+    background-color: #0284c7;
     color: #ffffff;
     font-weight: 700;
     border-radius: 8px;
-    padding: 8px 18px;
+    padding: 7px 18px;
     border: none;
 }
 button.primary-btn:hover {
-    background: #0ea5e9;
+    background-color: #0ea5e9;
 }
 button.quick-btn {
-    background: #17253f;
+    background-image: none;
+    background-color: #172540;
     color: #dbeafe;
-    border: 1px solid #263e66;
-    border-radius: 7px;
+    border: 1px solid #28426b;
+    border-radius: 8px;
     padding: 6px 12px;
 }
 button.quick-btn:hover {
-    background: #1e3254;
+    background-color: #1e3254;
+}
+button.danger-btn {
+    background-image: none;
+    background-color: #7f1d1d;
+    color: #fee2e2;
+    border: 1px solid #b91c1c;
+    border-radius: 8px;
+    padding: 6px 12px;
+    font-weight: 700;
+}
+button.danger-btn:hover {
+    background-color: #991b1b;
 }
 """
 
 
 def find_terminal():
-    for term in ("cosmic-term", "gnome-terminal", "xfce4-terminal", "xterm", "x-terminal-emulator"):
+    for term in ("cosmic-term", "gnome-terminal", "xfce4-terminal", "xterm"):
         path = shutil.which(term)
         if path:
-            return term, path
-    return None, None
+            return path
+    return None
 
 
-def run_in_terminal(script_text):
-    fd, script_path = tempfile.mkstemp(prefix="oyo-install-", suffix=".sh")
+def run_in_terminal(script_body):
+    term = find_terminal()
+    fd, path = tempfile.mkstemp(prefix="oyo-install-", suffix=".sh")
     with os.fdopen(fd, "w") as f:
-        f.write(script_text)
-    os.chmod(script_path, 0o755)
-    term, path = find_terminal()
-    if term == "cosmic-term":
-        subprocess.Popen([path, "-e", "sh", "-c", f'"{script_path}"; rm -f "{script_path}"; echo; read -r -p "Press Enter to close..." _'])
-    elif term == "gnome-terminal":
-        subprocess.Popen([path, "--", "sh", "-c", f'"{script_path}"; rm -f "{script_path}"; echo; read -r -p "Press Enter to close..." _'])
-    elif path:
-        subprocess.Popen([path, "-e", f'sh -c \'{script_path}; rm -f {script_path}; echo; read -r -p "Press Enter to close..." _\''])
+        f.write(script_body)
+        f.write('\necho ""\nread -r -p "Press Enter to close this window..." _\n')
+    os.chmod(path, 0o755)
+    if term:
+        subprocess.Popen([term, "-e", path])
+    else:
+        subprocess.Popen(["/bin/sh", path])
+
+
+def load_gpu_info():
+    if os.path.exists("/usr/local/bin/oyo-gpu-info"):
+        try:
+            r = subprocess.run(
+                ["/usr/local/bin/oyo-gpu-info", "--json"],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                text=True,
+                timeout=8,
+            )
+            if r.returncode == 0 and r.stdout.strip():
+                return json.loads(r.stdout)
+        except Exception:
+            pass
+    return {
+        "gpus": [],
+        "has_nvidia": False,
+        "nvidia_driver_installed": False,
+        "nvidia_i386_installed": False,
+        "secure_boot": "unknown",
+    }
 
 
 class WelcomeWindow(Gtk.Window):
     def __init__(self):
         super().__init__(title="Welcome to On Your Own")
-        self.set_default_size(760, 620)
+        self.set_default_size(800, 680)
         self.set_position(Gtk.WindowPosition.CENTER)
+        self.checks = []
 
         hb = Gtk.HeaderBar()
         hb.set_show_close_button(True)
-        hb.set_title("Welcome to On Your Own")
+        hb.props.title = "Welcome to On Your Own"
         hb.get_style_context().add_class("titlebar")
         self.set_titlebar(hb)
-
-        if os.path.exists(LOGO_PATH):
-            self.set_icon_from_file(LOGO_PATH)
 
         provider = Gtk.CssProvider()
         provider.load_from_data(CSS)
         Gtk.StyleContext.add_provider_for_screen(
-            Gdk.Screen.get_default(),
-            provider,
-            Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION,
+            Gdk.Screen.get_default(), provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION
         )
 
-        self.checks = []
-        root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        if os.path.exists(LOGO_PATH):
+            try:
+                self.set_icon_from_file(LOGO_PATH)
+            except GLib.Error:
+                pass
+
+        root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
         self.add(root)
 
         # Header
@@ -206,10 +238,10 @@ class WelcomeWindow(Gtk.Window):
             header.pack_start(Gtk.Image.new_from_pixbuf(pixbuf), False, False, 0)
 
         titles = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
-        t_lbl = Gtk.Label(label="Welcome to On Your Own 1.4", xalign=0)
+        t_lbl = Gtk.Label(label="Welcome to On Your Own 1.5", xalign=0)
         t_lbl.get_style_context().add_class("title-label")
         s_lbl = Gtk.Label(
-            label="Debian Testing (forky)  •  COSMIC Desktop  •  Choose extra apps & tools below",
+            label="Debian Testing (forky)  •  COSMIC Desktop  •  Gaming Ready (Steam, Proton, GameMode, MangoHud)",
             xalign=0,
         )
         s_lbl.get_style_context().add_class("subtitle-label")
@@ -225,6 +257,7 @@ class WelcomeWindow(Gtk.Window):
         quick.set_margin_end(18)
 
         quick_items = [
+            ("Gaming Check", ["__gaming_check__"]),
             ("Timeshift (Snapshots)", ["timeshift-launcher"]),
             ("Déjà Dup (Backups)", ["deja-dup"]),
             ("Firewall (GUFW)", ["gufw"]),
@@ -234,7 +267,12 @@ class WelcomeWindow(Gtk.Window):
             quick_items.insert(0, ("Install On Your Own", ["calamares-install-debian"]))
 
         for label, cmd in quick_items:
-            if shutil.which(cmd[0]):
+            if cmd == ["__gaming_check__"]:
+                btn = Gtk.Button(label=label)
+                btn.get_style_context().add_class("quick-btn")
+                btn.connect("clicked", self.on_gaming_check)
+                quick.pack_start(btn, False, False, 0)
+            elif shutil.which(cmd[0]):
                 btn = Gtk.Button(label=label)
                 btn.get_style_context().add_class("quick-btn")
                 btn.connect("clicked", lambda _b, c=cmd: subprocess.Popen(c))
@@ -253,6 +291,70 @@ class WelcomeWindow(Gtk.Window):
         scroll.add(content)
         root.pack_start(scroll, True, True, 0)
 
+        # Graphics & GPU Drivers card (v1.5 Requirement 5)
+        gpu_info = load_gpu_info()
+        gpu_card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        gpu_card.get_style_context().add_class("section-frame")
+        gpu_title = Gtk.Label(label="Graphics & GPU Drivers (Open-Source Default • Optional NVIDIA + 32-bit)", xalign=0)
+        gpu_title.get_style_context().add_class("section-title")
+        gpu_card.pack_start(gpu_title, False, False, 0)
+
+        gpus = gpu_info.get("gpus", [])
+        if gpus:
+            for g in gpus:
+                gl = Gtk.Label(label=f"Detected ({g['vendor'].upper()}): {g['name']}  [driver: {g['driver']}]", xalign=0)
+                gl.set_line_wrap(True)
+                gpu_card.pack_start(gl, False, False, 0)
+        else:
+            gl = Gtk.Label(label="No GPU detected via lspci.", xalign=0)
+            gpu_card.pack_start(gl, False, False, 0)
+
+        sb = gpu_info.get("secure_boot", "unknown")
+        has_nv = gpu_info.get("has_nvidia", False)
+        nv_inst = gpu_info.get("nvidia_driver_installed", False)
+        nv_i386 = gpu_info.get("nvidia_i386_installed", False)
+
+        if nv_inst:
+            status_txt = f"Proprietary NVIDIA driver installed (32-bit libs: {'yes' if nv_i386 else 'missing'}). Secure Boot: {sb}."
+        elif has_nv:
+            status_txt = f"NVIDIA GPU detected! Click below to install proprietary drivers + 32-bit Vulkan/OpenGL libraries. Secure Boot: {sb}."
+        else:
+            status_txt = f"No NVIDIA GPU detected — open-source Intel/AMD Mesa & Vulkan (64-bit & 32-bit) are already active. Secure Boot: {sb}."
+
+        sl = Gtk.Label(label=status_txt, xalign=0)
+        sl.set_line_wrap(True)
+        sl.get_style_context().add_class("app-desc")
+        gpu_card.pack_start(sl, False, False, 0)
+
+        dx_note = Gtk.Label(
+            label="DXVK (DirectX 8–11) & VKD3D-Proton (DirectX 12) are bundled inside Proton (Steam / umu-run) — no separate system copies installed.",
+            xalign=0,
+        )
+        dx_note.set_line_wrap(True)
+        dx_note.get_style_context().add_class("app-desc")
+        gpu_card.pack_start(dx_note, False, False, 0)
+
+        gbtns = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        if nv_inst:
+            rm_btn = Gtk.Button(label="Undo / Remove NVIDIA Driver")
+            rm_btn.get_style_context().add_class("danger-btn")
+            rm_btn.connect("clicked", self.on_nvidia_remove)
+            gbtns.pack_start(rm_btn, False, False, 0)
+        else:
+            inst_lbl = "Install NVIDIA Driver (64-bit + 32-bit)" if has_nv else "NVIDIA Setup (Optional)"
+            nv_btn = Gtk.Button(label=inst_lbl)
+            nv_btn.get_style_context().add_class("primary-btn" if has_nv else "quick-btn")
+            nv_btn.connect("clicked", self.on_nvidia_install)
+            gbtns.pack_start(nv_btn, False, False, 0)
+
+        sb_btn = Gtk.Button(label="Secure Boot Guide")
+        sb_btn.get_style_context().add_class("quick-btn")
+        sb_btn.connect("clicked", lambda _b, s=sb: self.show_secure_boot_dialog(s))
+        gbtns.pack_start(sb_btn, False, False, 0)
+        gpu_card.pack_start(gbtns, False, False, 0)
+        content.pack_start(gpu_card, False, False, 0)
+
+        # App checklist groups (Heroic Epic & GOG at top!)
         for group_name, items in APP_GROUPS:
             card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
             card.get_style_context().add_class("section-frame")
@@ -276,7 +378,7 @@ class WelcomeWindow(Gtk.Window):
 
             content.pack_start(card, False, False, 0)
 
-        # Add Desktop card (installed systems only — Item 2)
+        # Add Desktop card (installed systems only)
         de_card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
         de_card.get_style_context().add_class("section-frame")
         de_title = Gtk.Label(label="Add Desktop (Installed Systems Only)", xalign=0)
@@ -360,6 +462,43 @@ class WelcomeWindow(Gtk.Window):
         bar.pack_end(install_btn, False, False, 0)
 
         root.pack_start(bar, False, False, 0)
+
+    def show_secure_boot_dialog(self, sb_state):
+        dlg = Gtk.MessageDialog(
+            transient_for=self,
+            flags=0,
+            message_type=Gtk.MessageType.INFO,
+            buttons=Gtk.ButtonsType.CLOSE,
+            text=f"UEFI Secure Boot & NVIDIA Drivers (current: {sb_state})",
+        )
+        dlg.format_secondary_text(
+            "Intel and AMD open-source drivers already work with Secure Boot ON.\n\n"
+            "If you install the proprietary NVIDIA driver (built with DKMS):\n\n"
+            "Option A — Keep Secure Boot ON (recommended):\n"
+            "  1. Run: sudo mokutil --import /var/lib/dkms/mok.pub\n"
+            "     (The NVIDIA installer offers to do this automatically.)\n"
+            "  2. Enter a temporary one-time password when prompted.\n"
+            "  3. Reboot. On the blue 'Perform MOK management' screen pick:\n"
+            "     Enroll MOK → Continue → Yes → enter password → Reboot.\n\n"
+            "Option B — Disable Secure Boot in your UEFI/BIOS menu.\n\n"
+            "To undo/remove the NVIDIA driver anytime:\n"
+            "  Run: sudo remove-nvidia-driver\n"
+            "  (or click 'Undo / Remove NVIDIA Driver' in this app)."
+        )
+        dlg.run()
+        dlg.destroy()
+
+    def on_gaming_check(self, _btn):
+        run_in_terminal("#!/bin/sh\n/usr/local/bin/oyo-gaming-check\n")
+        self.status_lbl.set_text("Gaming diagnostic launched in terminal.")
+
+    def on_nvidia_install(self, _btn):
+        run_in_terminal("#!/bin/sh\n/usr/local/bin/install-nvidia-driver\n")
+        self.status_lbl.set_text("NVIDIA setup launched in terminal.")
+
+    def on_nvidia_remove(self, _btn):
+        run_in_terminal("#!/bin/sh\n/usr/local/bin/remove-nvidia-driver\n")
+        self.status_lbl.set_text("NVIDIA removal launched in terminal.")
 
     def on_toggle_startup(self, btn):
         os.makedirs(os.path.dirname(FLAG_FILE), exist_ok=True)

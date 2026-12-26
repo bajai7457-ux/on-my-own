@@ -1,0 +1,103 @@
+#!/usr/bin/env python3
+"""Detect GPUs, active kernel drivers, NVIDIA driver status, and UEFI Secure Boot state."""
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+
+
+def run_cmd(cmd):
+    try:
+        r = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=10)
+        return r.returncode, r.stdout.strip()
+    except Exception as e:
+        return 1, str(e)
+
+
+def detect_gpus():
+    gpus = []
+    if not shutil.which("lspci"):
+        return gpus
+    rc, out = run_cmd(["lspci", "-nnk"])
+    if rc != 0:
+        return gpus
+    cur = None
+    for line in out.splitlines():
+        if re.match(r"^[0-9a-fA-F]{2,}:[0-9a-fA-F]{2}\.[0-9a-fA-F] ", line):
+            if cur:
+                gpus.append(cur)
+            cur = None
+            if any(k in line for k in ("VGA compatible controller", "3D controller", "Display controller")):
+                low = line.lower()
+                if "nvidia" in low:
+                    vendor = "nvidia"
+                elif "amd" in low or "ati " in low or "radeon" in low:
+                    vendor = "amd"
+                elif "intel" in low:
+                    vendor = "intel"
+                elif "virtio" in low or "red hat" in low or "vmware" in low or "virtualbox" in low or "bochs" in low:
+                    vendor = "virtual"
+                else:
+                    vendor = "other"
+                # Strip leading PCI slot
+                name = re.sub(r"^[0-9a-fA-F:.]+\s+[^:]+:\s*", "", line).strip()
+                cur = {"slot": line.split()[0], "vendor": vendor, "name": name, "driver": "none"}
+        elif cur and "Kernel driver in use:" in line:
+            cur["driver"] = line.split(":", 1)[1].strip()
+    if cur:
+        gpus.append(cur)
+    return gpus
+
+
+def check_pkg(pkg):
+    rc, out = run_cmd(["dpkg-query", "-W", "-f=${Status}", pkg])
+    return rc == 0 and "install ok installed" in out
+
+
+def check_secure_boot():
+    if not os.path.isdir("/sys/firmware/efi"):
+        return "legacy-bios"
+    if shutil.which("mokutil"):
+        rc, out = run_cmd(["mokutil", "--sb-state"])
+        low = out.lower()
+        if "enabled" in low:
+            return "enabled"
+        if "disabled" in low:
+            return "disabled"
+    return "unknown"
+
+
+def main():
+    gpus = detect_gpus()
+    info = {
+        "gpus": gpus,
+        "has_nvidia": any(g["vendor"] == "nvidia" for g in gpus),
+        "has_intel": any(g["vendor"] == "intel" for g in gpus),
+        "has_amd": any(g["vendor"] == "amd" for g in gpus),
+        "nvidia_driver_installed": check_pkg("nvidia-driver"),
+        "nvidia_i386_installed": check_pkg("nvidia-driver-libs:i386"),
+        "secure_boot": check_secure_boot(),
+        "i386_enabled": "i386" in run_cmd(["dpkg", "--print-foreign-architectures"])[1].split(),
+        "vulkan_icds": sorted(os.listdir("/usr/share/vulkan/icd.d")) if os.path.isdir("/usr/share/vulkan/icd.d") else [],
+    }
+
+    if "--json" in sys.argv:
+        print(json.dumps(info))
+        return
+
+    print("=== On Your Own — GPU & Graphics Info ===")
+    if not gpus:
+        print("GPUs: none detected")
+    for g in gpus:
+        print(f"GPU [{g['slot']}] ({g['vendor']}): {g['name']} | driver: {g['driver']}")
+    print(f"NVIDIA proprietary driver: {'installed' if info['nvidia_driver_installed'] else 'not installed'}")
+    print(f"NVIDIA 32-bit libs (i386): {'installed' if info['nvidia_i386_installed'] else 'not installed'}")
+    print(f"i386 multiarch enabled   : {'yes' if info['i386_enabled'] else 'no'}")
+    print(f"UEFI Secure Boot         : {info['secure_boot']}")
+    print(f"Vulkan ICD files         : {', '.join(info['vulkan_icds']) or 'none'}")
+
+
+if __name__ == "__main__":
+    main()

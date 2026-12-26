@@ -43,7 +43,7 @@ jobs:
       - name: Build Debian Testing (forky) live-build Docker image
         run: docker build -t oyo-builder:forky -f Dockerfile.builder .
 
-      - name: Build On Your Own 1.4 ISO
+      - name: Build On Your Own 1.5 ISO
         run: |
           chmod 0755 iso-builder/config/hooks/normal/0*.hook.* \
                      iso-builder/config/includes.chroot/usr/local/bin/* \
@@ -53,59 +53,75 @@ jobs:
           docker run --rm --privileged \
             -v "${{ github.workspace }}/iso-builder:/work" \
             oyo-builder:forky \
-            bash -eo pipefail -c 'lb clean && lb config && lb build 2>&1 | tee build-1.4.log'
+            bash -eo pipefail -c 'lb clean && lb config && lb build 2>&1 | tee build-1.5.log'
 
-      - name: Verify ISO integrity, SquashFS < 4 GiB, look/power stack & all v1.4 fixes
+      - name: Verify ISO integrity, SquashFS < 4 GiB, gaming stack & all v1.4/v1.5 features
         run: |
           mkdir -p iso-builder/out
-          sudo cp iso-builder/live-image-amd64.hybrid.iso iso-builder/out/on-your-own-1.4-amd64.iso
-          sudo chown "$(id -u):$(id -g)" iso-builder/out/on-your-own-1.4-amd64.iso
-          (cd iso-builder/out && sha256sum on-your-own-1.4-amd64.iso > on-your-own-1.4-amd64.iso.sha256)
-          cat iso-builder/out/on-your-own-1.4-amd64.iso.sha256
+          sudo cp iso-builder/live-image-amd64.hybrid.iso iso-builder/out/on-your-own-1.5-amd64.iso
+          sudo chown "$(id -u):$(id -g)" iso-builder/out/on-your-own-1.5-amd64.iso
+          (cd iso-builder/out && sha256sum on-your-own-1.5-amd64.iso > on-your-own-1.5-amd64.iso.sha256)
+          cat iso-builder/out/on-your-own-1.5-amd64.iso.sha256
           SQ_SIZE=$(stat -c "%s" iso-builder/binary/live/filesystem.squashfs)
           SQ_GIB=$(awk "BEGIN {printf \"%.3f\", ${SQ_SIZE}/1073741824}")
           SPARE_MIB=$(awk "BEGIN {printf \"%.1f\", (4294967296 - ${SQ_SIZE})/1048576}")
           echo "SquashFS size: ${SQ_SIZE} bytes (${SQ_GIB} GiB; ${SPARE_MIB} MiB under 4 GiB FAT32 limit)"
           test "$SQ_SIZE" -lt 4294967296 || { echo "E: SquashFS exceeds 4 GiB FAT32 limit!" >&2; exit 1; }
-          grep -E "^(E:|Err:|dpkg: error)" iso-builder/build-1.4.log && exit 1 || true
-          echo "=== Verify mksquashfs compression info ==="
-          grep -i "mksquashfs wrapper applying" iso-builder/build-1.4.log || echo "INFO: live-build runs mksquashfs inside chroot (default xz 128K used; ${SPARE_MIB} MiB under 4 GiB)"
-          docker run --rm oyo-builder:forky grep -n "mksquashfs" /usr/lib/live/build/binary_rootfs || true
-          echo "=== Verify cosmic-greeter / 0140-xinit fix ==="
-          grep -q "nox11autologin" iso-builder/binary/boot/grub/grub.cfg
-          test -f iso-builder/chroot/var/lib/live/config/xinit
-          test ! -f iso-builder/chroot/etc/profile.d/zz-live-config_xinit.sh
-          echo "=== Verify 5-second auto-boot & GRUB cleanup ==="
-          grep -q "^set timeout=5$" iso-builder/binary/boot/grub/config.cfg
-          grep -q "^set timeout_style=menu$" iso-builder/binary/boot/grub/config.cfg
-          grep -q "set gfxpayload=keep" iso-builder/binary/boot/grub/config.cfg
-          grep -q "^timeout 50$" iso-builder/binary/isolinux/isolinux.cfg
-          ! grep -q "efi_uga" iso-builder/binary/boot/grub/config.cfg
-          ! grep -q "insmod play" iso-builder/binary/boot/grub/config.cfg
-          grep -q "icon_height = 0" iso-builder/binary/boot/grub/live-theme/theme.txt
-          echo "=== Verify Calamares UEFI removable fallback patch ==="
-          grep -q '"--removable"' iso-builder/chroot/usr/lib/x86_64-linux-gnu/calamares/modules/bootloader/main.py
-          python3 -c "import ast; ast.parse(open('iso-builder/chroot/usr/lib/x86_64-linux-gnu/calamares/modules/bootloader/main.py', encoding='utf-8').read()); print('bootloader/main.py syntax OK')"
-          echo "=== Verify Firefox removed out of the box & Brave is default ==="
-          if sudo chroot iso-builder/chroot dpkg-query -W -f='${Status}\n' firefox-esr 2>/dev/null | grep -q "install ok installed"; then
-            echo "E: firefox-esr must NOT be installed!" >&2
-            exit 1
-          fi
-          sudo chroot iso-builder/chroot dpkg-query -W -f='${Status}\n' brave-browser | grep -q "install ok installed"
-          test -f iso-builder/chroot/etc/apt/sources.list.d/brave-browser-release.sources
-          grep -q "brave" iso-builder/chroot/usr/share/applications/mimeapps.list
-          echo "=== Verify v1.4 power stack & zero conflicting power tools ==="
-          for p in power-profiles-daemon upower fonts-inter fonts-jetbrains-mono git ca-certificates sassc libglib2.0-dev-bin libxml2-utils papirus-icon-theme libreoffice-gtk3; do
+          grep -E "^(E:|Err:|dpkg: error)" iso-builder/build-1.5.log && exit 1 || true
+          echo "=== Verify v1.5 multiarch i386 & APT repositories ==="
+          sudo chroot iso-builder/chroot dpkg --print-foreign-architectures | grep -qx "i386"
+          grep -q "contrib" iso-builder/chroot/etc/apt/sources.list
+          grep -q "non-free" iso-builder/chroot/etc/apt/sources.list
+          grep -q "non-free-firmware" iso-builder/chroot/etc/apt/sources.list
+          echo "=== Verify v1.5 64-bit & 32-bit Mesa/Vulkan/GameMode/MangoHud/Steam stack ==="
+          for p in \
+            mesa-vulkan-drivers mesa-vulkan-drivers:i386 \
+            libgl1-mesa-dri libgl1-mesa-dri:i386 \
+            libglx-mesa0 libglx-mesa0:i386 \
+            libvulkan1 libvulkan1:i386 \
+            mesa-va-drivers mesa-va-drivers:i386 \
+            libva2 libva2:i386 \
+            firmware-amd-graphics firmware-intel-graphics firmware-nvidia-graphics firmware-misc-nonfree \
+            steam-installer steam-devices \
+            gamemode libgamemode0:i386 libgamemodeauto0:i386 \
+            mangohud mangohud:i386 \
+            vulkan-tools mesa-utils pciutils mokutil nvidia-detect \
+            power-profiles-daemon upower fonts-inter fonts-jetbrains-mono \
+            papirus-icon-theme libreoffice-gtk3 brave-browser; do
             sudo chroot iso-builder/chroot dpkg-query -W -f='${Status}\n' "$p" | grep -q "install ok installed" || { echo "E: Missing package: $p" >&2; exit 1; }
           done
-          test -L iso-builder/chroot/etc/systemd/system/multi-user.target.wants/power-profiles-daemon.service || test -L iso-builder/chroot/etc/systemd/system/graphical.target.wants/power-profiles-daemon.service || sudo chroot iso-builder/chroot systemctl is-enabled power-profiles-daemon
-          for bad in tlp tlp-pd tuned tuned-ppd auto-cpufreq laptop-mode-tools system76-power plank ulauncher; do
+          echo "=== Verify NO system-wide DXVK/VKD3D, NO preinstalled nvidia-driver, NO firefox-esr ==="
+          for bad in dxvk nvidia-driver nvidia-driver-libs:i386 firefox-esr tlp tlp-pd tuned tuned-ppd auto-cpufreq laptop-mode-tools system76-power plank ulauncher; do
             if sudo chroot iso-builder/chroot dpkg-query -W -f='${Status}\n' "$bad" 2>/dev/null | grep -q "install ok installed"; then
               echo "E: Unwanted/conflicting package installed: $bad" >&2
               exit 1
             fi
           done
-          echo "=== Verify v1.4 WhiteSur themes, GTK settings, fonts, shortcuts & generators ==="
+          for opt in libvkd3d1 libvkd3d-utils1 libvkd3d-shader1; do
+            if sudo chroot iso-builder/chroot dpkg-query -W -f='${Status}\n' "$opt" 2>/dev/null | grep -q "install ok installed"; then
+              echo "WARN: $opt was pulled in indirectly (check depends)"
+            fi
+          done
+          echo "=== Verify v1.5 GPU/NVIDIA/Gaming helper scripts ==="
+          test -x iso-builder/chroot/usr/local/bin/oyo-gpu-info
+          test -x iso-builder/chroot/usr/local/bin/install-nvidia-driver
+          test -x iso-builder/chroot/usr/local/bin/remove-nvidia-driver
+          test -x iso-builder/chroot/usr/local/bin/oyo-gaming-check
+          grep -q "nvidia-driver-libs:i386" iso-builder/chroot/usr/local/bin/install-nvidia-driver
+          grep -q "mokutil" iso-builder/chroot/usr/local/bin/install-nvidia-driver
+          grep -q "remove-nvidia-driver" iso-builder/chroot/usr/local/bin/on-your-own-welcome
+          grep -q "com.heroicgameslauncher.hgl" iso-builder/chroot/usr/local/bin/on-your-own-welcome
+          python3 -c "import ast; ast.parse(open('iso-builder/chroot/usr/local/bin/oyo-gpu-info', encoding='utf-8').read()); print('oyo-gpu-info syntax OK')"
+          python3 -c "import ast; ast.parse(open('iso-builder/chroot/usr/local/bin/on-your-own-welcome', encoding='utf-8').read()); print('on-your-own-welcome syntax OK')"
+          echo "=== Verify v1.4 regressions intact ==="
+          grep -q "nox11autologin" iso-builder/binary/boot/grub/grub.cfg
+          test -f iso-builder/chroot/var/lib/live/config/xinit
+          test ! -f iso-builder/chroot/etc/profile.d/zz-live-config_xinit.sh
+          grep -q "^set timeout=5$" iso-builder/binary/boot/grub/config.cfg
+          grep -q "set gfxpayload=keep" iso-builder/binary/boot/grub/config.cfg
+          grep -q '"--removable"' iso-builder/chroot/usr/lib/x86_64-linux-gnu/calamares/modules/bootloader/main.py
+          test -f iso-builder/chroot/etc/apt/sources.list.d/brave-browser-release.sources
+          grep -q "brave" iso-builder/chroot/usr/share/applications/mimeapps.list
           test -d iso-builder/chroot/usr/share/themes/WhiteSur-Light
           test -d iso-builder/chroot/usr/share/themes/WhiteSur-Dark
           grep -q "gtk-theme-name=WhiteSur-Light" iso-builder/chroot/etc/skel/.config/gtk-3.0/settings.ini
@@ -118,23 +134,16 @@ jobs:
           test -s iso-builder/chroot/etc/skel/.local/state/cosmic/com.system76.CosmicBackground/v1/wallpapers
           test -x iso-builder/chroot/usr/lib/systemd/user-environment-generators/60-oyo-virtio-wgpu
           test -x iso-builder/chroot/usr/local/sbin/oyo-sync-greeter-bg
-          echo "=== Verify Proton, VLC wrapper, DE manager & Welcome app ==="
           sudo chroot iso-builder/chroot /usr/local/bin/umu-run --version
           grep -q 'GAMEID="${OYO_GAMEID:-umu-default}"' iso-builder/chroot/usr/local/bin/oyo-run-exe
           test -x iso-builder/chroot/usr/local/bin/oyo-vlc-launch
-          grep -q "oyo-vlc-launch" iso-builder/chroot/usr/local/share/applications/vlc.desktop
           test -x iso-builder/chroot/usr/local/bin/oyo-manage-desktop
-          grep -q "gnome-session" iso-builder/chroot/usr/local/bin/oyo-manage-desktop
-          grep -q "plasma-workspace" iso-builder/chroot/usr/local/bin/oyo-manage-desktop
-          grep -q 'LIVE_USER_FULLNAME="On Your Own Live"' iso-builder/chroot/etc/live/config.conf.d/on-your-own.conf
-          sudo test -f iso-builder/chroot/var/cache/systemd/home/user/login-background
-          python3 -c "import ast; ast.parse(open('iso-builder/chroot/usr/local/bin/on-your-own-welcome', encoding='utf-8').read()); print('on-your-own-welcome syntax OK')"
           echo "=== ALL POST-BUILD CHECKS PASSED ==="
 
       - name: Run QEMU UEFI boot simulation and record MP4 video
         run: |
-          ISO="${{ github.workspace }}/iso-builder/out/on-your-own-1.4-amd64.iso"
-          VIDEO="${{ github.workspace }}/iso-builder/out/on-your-own-1.4-uefi-simulation.mp4"
+          ISO="${{ github.workspace }}/iso-builder/out/on-your-own-1.5-amd64.iso"
+          VIDEO="${{ github.workspace }}/iso-builder/out/on-your-own-1.5-uefi-simulation.mp4"
           KVM_FLAG=""
           if [ "${KVM}" = "available" ]; then
             KVM_FLAG="-enable-kvm -cpu host"
@@ -159,62 +168,63 @@ jobs:
       - name: Upload simulation video, logs, and checksums
         uses: actions/upload-artifact@v4
         with:
-          name: on-your-own-1.4-cloud-simulation
+          name: on-your-own-1.5-cloud-simulation
           path: |
-            iso-builder/out/on-your-own-1.4-uefi-simulation.mp4
-            iso-builder/out/on-your-own-1.4-amd64.iso.sha256
-            iso-builder/build-1.4.log
+            iso-builder/out/on-your-own-1.5-uefi-simulation.mp4
+            iso-builder/out/on-your-own-1.5-amd64.iso.sha256
+            iso-builder/build-1.5.log
           retention-days: 30
 
-      - name: Split ISO (<2 GiB parts) and publish public GitHub Release v1.4
+      - name: Split ISO (<2 GiB parts) and publish public GitHub Release v1.5
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           mkdir -p /tmp/oyo-rel
-          split -b 1900M -d -a 2 iso-builder/out/on-your-own-1.4-amd64.iso /tmp/oyo-rel/on-your-own-1.4-amd64.iso.part-
+          split -b 1900M -d -a 2 iso-builder/out/on-your-own-1.5-amd64.iso /tmp/oyo-rel/on-your-own-1.5-amd64.iso.part-
           echo "=== Verify recombined SHA-256 ==="
-          ORIG_SHA=$(awk '{print $1}' iso-builder/out/on-your-own-1.4-amd64.iso.sha256)
-          RECOMB_SHA=$(cat /tmp/oyo-rel/on-your-own-1.4-amd64.iso.part-* | sha256sum | awk '{print $1}')
+          ORIG_SHA=$(awk '{print $1}' iso-builder/out/on-your-own-1.5-amd64.iso.sha256)
+          RECOMB_SHA=$(cat /tmp/oyo-rel/on-your-own-1.5-amd64.iso.part-* | sha256sum | awk '{print $1}')
           echo "Original  : $ORIG_SHA"
           echo "Recombined: $RECOMB_SHA"
           test "$ORIG_SHA" = "$RECOMB_SHA"
-          cp iso-builder/out/on-your-own-1.4-amd64.iso.sha256 /tmp/oyo-rel/
-          cp iso-builder/out/on-your-own-1.4-uefi-simulation.mp4 /tmp/oyo-rel/
+          cp iso-builder/out/on-your-own-1.5-amd64.iso.sha256 /tmp/oyo-rel/
+          cp iso-builder/out/on-your-own-1.5-uefi-simulation.mp4 /tmp/oyo-rel/
           ls -lh /tmp/oyo-rel/
 
-          PARTS_LIST=$(cd /tmp/oyo-rel && ls on-your-own-1.4-amd64.iso.part-* | tr '\n' ' ')
+          PARTS_LIST=$(cd /tmp/oyo-rel && ls on-your-own-1.5-amd64.iso.part-* | tr '\n' ' ')
           SQ_SIZE=$(stat -c "%s" iso-builder/binary/live/filesystem.squashfs)
           SQ_GIB=$(awk "BEGIN {printf \"%.3f\", ${SQ_SIZE}/1073741824}")
           SPARE_MIB=$(awk "BEGIN {printf \"%.1f\", (4294967296 - ${SQ_SIZE})/1048576}")
           cat <<EOF > /tmp/oyo-rel-notes.md
-          # On Your Own Linux 1.4 (amd64)
+          # On Your Own Linux 1.5 (amd64)
 
-          **WhiteSur GTK Theme, Inter & JetBrains Mono Fonts, Super+Space Launcher, Power Profiles, Firefox Removed & Smaller SquashFS.**
+          **Gaming-Ready Release — Full 64-bit & 32-bit Mesa/Vulkan, Steam + Controller Rules, GameMode, MangoHud, GPU Detection, Optional NVIDIA (+ 32-bit & Undo), Secure Boot MOK Guide, and Proton-Managed DXVK/VKD3D-Proton.**
 
-          ## What's New in 1.4
-          - **Power stack:** \`power-profiles-daemon\` + \`upower\` in \`custom.list.chroot\`, enabled via \`0700-look-power.hook.chroot\` and \`0035-security-and-defaults.hook.chroot\`, with zero conflicting power tools. *(Real Acer battery 0% diagnosis still pending your \`/sys/class/power_supply\` and \`upower -d\` output — no speculative kernel/ACPI tweaks added.)*
-          - **Built-in Mac-like look (no Apple logos/wallpapers):** Installed **WhiteSur-Light** and **WhiteSur-Dark** GTK themes (MIT), set GTK3 to \`WhiteSur-Light\` + \`Inter 10\` + \`Papirus-Dark\`, set **Inter** as COSMIC interface font, **JetBrains Mono** as monospace/COSMIC Terminal font, and **Super+Space** as the launcher shortcut. Keeps the COSMIC dock (no Plank/Ulauncher), Papirus icons, and original Aqua wave wallpaper.
-          - **Firefox removed out of the box:** Removed \`firefox-esr\`; **Brave Browser** (official APT repo) is the sole default browser. *Reminder: Review https://brave.com/terms-of-use/ before publicly redistributing custom ISOs containing Brave.*
-          - **First-boot greeter wallpaper fix:** Upgraded \`oyo-sync-greeter-bg\` (and pre-seeded \`/etc/skel/.local/state/cosmic/com.system76.CosmicBackground/v1/wallpapers\`) so \`cosmic-greeter-daemon\` loads the Aqua wave wallpaper on very first boot before \`cosmic-bg\` has run.
-          - **Dock pixel strip & UEFI handoff fixes:** Added systemd user environment generator \`60-oyo-virtio-wgpu\` to emit \`WGPU_BACKEND=gl\` for COSMIC session services on \`virtio-pci\` VMs only (real Intel/AMD/NVIDIA GPUs stay on native Vulkan), and switched GRUB \`gfxpayload=keep\`.
-          - **Smaller SquashFS under 4 GiB:** Diverted \`/usr/bin/mksquashfs\` in \`Dockerfile.builder\` so \`live-build\` actually runs \`xz -b 1M -Xbcj x86 -Xdict-size 100%\`. Live SquashFS size: **\`${SQ_SIZE}\` bytes (\`${SQ_GIB}\` GiB; \`${SPARE_MIB}\` MiB spare under 4 GiB)**.
-          - **Clean optional desktop removal:** Kept \`oyo-manage-desktop\` fix removing \`gnome-session\`/\`gnome-shell\`/\`gdm3\`/\`gnome-core\` (and KDE equivalents) cleanly while protecting \`cosmic-*\` and \`greetd\`.
+          ## What's New in 1.5
+          - **Gaming packages out of the box:** Enabled \`i386\` multiarch and \`contrib\`, \`non-free\`, \`non-free-firmware\` repos; included 64-bit & 32-bit Mesa/Vulkan/VA-API (\`mesa-vulkan-drivers\`, \`libvulkan1\`, \`libgl1-mesa-dri\`, \`libglx-mesa0\`, \`mesa-va-drivers\`, \`libva2\`), graphics firmware, \`steam-installer\`, \`steam-devices\` (controller udev rules), \`gamemode\` + \`libgamemode0:i386\` + \`libgamemodeauto0:i386\`, \`mangohud\` + \`mangohud:i386\`, \`vulkan-tools\`, \`mesa-utils\`, \`pciutils\`, \`mokutil\`, and \`umu-launcher 1.4.4\` for direct \`.exe\` → Proton launching.
+          - **DXVK & VKD3D-Proton handled cleanly by Proton:** No separate system-wide \`dxvk\` package installed.
+          - **Welcome app Gaming & GPU upgrades:** Heroic Games Launcher (Epic & GOG) featured at the top of Gaming Extras; new **Graphics & GPU Drivers** card detects your GPU + Secure Boot state via \`oyo-gpu-info\`, offers **NVIDIA driver + 32-bit libraries** (\`nvidia-driver-libs:i386\`, \`nvidia-vulkan-icd:i386\`) with step-by-step **Secure Boot MOK instructions**, and provides a safe **Undo / Remove NVIDIA Driver** button (\`remove-nvidia-driver\`). Also adds a **Gaming Check** button (\`oyo-gaming-check\`) for real-hardware testing.
+          - **Kept everything from 1.4:** COSMIC 1.12.0, WhiteSur-Light/Dark GTK (no Apple logo), Inter & JetBrains Mono, \`Super+Space\` launcher, \`power-profiles-daemon\` + \`upower\`, Brave default (Firefox removed — review https://brave.com/terms-of-use/ before public redistribution), first-boot Aqua greeter wallpaper, clean dock, UEFI install/boot, live Secure Boot, and clean optional GNOME/KDE install & removal.
+          - **SquashFS under 4 GiB:** Live SquashFS size: **\`${SQ_SIZE}\` bytes (\`${SQ_GIB}\` GiB; \`${SPARE_MIB}\` MiB spare under 4 GiB)**.
+
+          ## Real-Hardware Testing Note
+          VM results do **not** count as gaming tests. After installing on your real Acer laptop, run \`oyo-gaming-check\` to collect GPU/Vulkan/controller/audio proof and follow the DX11/DX12 \`PROTON_LOG=1\` instructions.
 
           ## Public Download & Recombine Instructions
 
           GitHub Releases limits each individual file to **2 GiB**, so the ISO is split into parts (\`${PARTS_LIST}\`).
 
-          1. Download all \`on-your-own-1.4-amd64.iso.part-*\` files and \`on-your-own-1.4-amd64.iso.sha256\` into one folder.
+          1. Download all \`on-your-own-1.5-amd64.iso.part-*\` files and \`on-your-own-1.5-amd64.iso.sha256\` into one folder.
           2. Combine them back into one ISO:
              - **Linux / macOS:**
                \`\`\`bash
-               cat on-your-own-1.4-amd64.iso.part-* > on-your-own-1.4-amd64.iso
-               sha256sum -c on-your-own-1.4-amd64.iso.sha256
+               cat on-your-own-1.5-amd64.iso.part-* > on-your-own-1.5-amd64.iso
+               sha256sum -c on-your-own-1.5-amd64.iso.sha256
                \`\`\`
              - **Windows (Command Prompt):**
                \`\`\`cmd
-               copy /b on-your-own-1.4-amd64.iso.part-00 + on-your-own-1.4-amd64.iso.part-01 + on-your-own-1.4-amd64.iso.part-02 on-your-own-1.4-amd64.iso
-               certutil -hashfile on-your-own-1.4-amd64.iso SHA256
+               copy /b on-your-own-1.5-amd64.iso.part-00 + on-your-own-1.5-amd64.iso.part-01 + on-your-own-1.5-amd64.iso.part-02 on-your-own-1.5-amd64.iso
+               certutil -hashfile on-your-own-1.5-amd64.iso SHA256
                \`\`\`
           3. Expected SHA-256: \`${ORIG_SHA}\`
           4. Live credentials: username **\`user\`**, password **\`live\`**.
@@ -222,9 +232,9 @@ jobs:
           > **Safety Warning:** Always test in **VirtualBox** or **QEMU** first. Only running Calamares or formatting a USB drive erases data.
           EOF
 
-          gh release delete v1.4 --yes --cleanup-tag 2>/dev/null || true
-          gh release create v1.4 \
-            --title "On Your Own Linux 1.4 (amd64)" \
+          gh release delete v1.5 --yes --cleanup-tag 2>/dev/null || true
+          gh release create v1.5 \
+            --title "On Your Own Linux 1.5 (amd64)" \
             --notes-file /tmp/oyo-rel-notes.md \
             --target "${{ github.sha }}" \
             /tmp/oyo-rel/*

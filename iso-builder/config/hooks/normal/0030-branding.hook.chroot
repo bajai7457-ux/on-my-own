@@ -2,7 +2,7 @@
 set -e
 
 echo "I: [On Your Own] Applying OS branding, permissions, icons, and Plymouth theme..."
-chmod +x /usr/local/bin/install-nvidia-driver || true
+chmod +x /usr/local/bin/install-nvidia-driver /usr/local/bin/remove-nvidia-driver /usr/local/bin/oyo-gpu-info /usr/local/bin/oyo-gaming-check || true
 chmod +x /usr/local/sbin/oyo-apply-branding || true
 
 /usr/local/sbin/oyo-apply-branding

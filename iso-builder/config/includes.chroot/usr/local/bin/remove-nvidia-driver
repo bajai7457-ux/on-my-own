@@ -1,0 +1,91 @@
+#!/bin/sh
+set -e
+
+echo "========================================================"
+echo "  On Your Own 1.5 — Undo / Remove NVIDIA Driver"
+echo "========================================================"
+echo ""
+echo "This removes the proprietary NVIDIA driver and its 32-bit libraries"
+echo "so your system returns cleanly to open-source Intel/AMD/Nouveau drivers."
+echo "COSMIC desktop, Mesa, Vulkan, firmware-nvidia-graphics, and user files"
+echo "will NOT be removed."
+echo ""
+
+PKGS=""
+for p in \
+    nvidia-driver \
+    nvidia-driver-bin \
+    nvidia-driver-libs \
+    nvidia-driver-libs:i386 \
+    nvidia-vulkan-icd \
+    nvidia-vulkan-icd:i386 \
+    nvidia-vulkan-common \
+    nvidia-egl-icd \
+    nvidia-egl-icd:i386 \
+    nvidia-kernel-dkms \
+    nvidia-kernel-common \
+    nvidia-kernel-support \
+    nvidia-modprobe \
+    nvidia-persistenced \
+    nvidia-settings \
+    nvidia-support \
+    nvidia-alternative \
+    nvidia-legacy-check \
+    nvidia-vdpau-driver \
+    xserver-xorg-video-nvidia \
+    libgl1-nvidia-glvnd-glx \
+    libgl1-nvidia-glvnd-glx:i386 \
+    libglx-nvidia0 \
+    libglx-nvidia0:i386 \
+    libnvidia-cfg1 \
+    libnvidia-egl-gbm1 \
+    libnvidia-encode1 \
+    libnvidia-encode1:i386 \
+    libnvidia-glcore \
+    libnvidia-glcore:i386 \
+    libnvidia-ptxjitcompiler1 \
+    libnvidia-rtcore; do
+    if dpkg-query -W -f='${Status}\n' "$p" 2>/dev/null | grep -q "install ok installed"; then
+        PKGS="$PKGS $p"
+    fi
+done
+
+if [ -z "$PKGS" ]; then
+    echo "No proprietary NVIDIA driver packages appear to be installed."
+    exit 0
+fi
+
+echo "Checking safety dry-run first..."
+DRY="$(sudo apt-get -s purge $PKGS 2>&1)"
+echo "$DRY" | grep -E "^(Purg |Remv )" | head -n 40 || true
+if echo "$DRY" | grep -qE "^(Purg|Remv) (cosmic-session|cosmic-comp|cosmic-greeter|greetd|mesa-vulkan-drivers) "; then
+    echo ""
+    echo "E: Safety guard triggered — purge would touch COSMIC or Mesa! Aborting." >&2
+    exit 2
+fi
+
+echo ""
+printf "Proceed and remove the proprietary NVIDIA driver? [y/N]: "
+read -r ans
+case "$ans" in
+    y|Y|yes|YES)
+        sudo DEBIAN_FRONTEND=noninteractive apt-get purge -y $PKGS
+        # Check autoremove dry-run before running so COSMIC/Mesa are never touched
+        ADRY="$(sudo apt-get -s autoremove --purge 2>&1 || true)"
+        if echo "$ADRY" | grep -qE "^(Purg|Remv) (cosmic-session|cosmic-comp|cosmic-greeter|greetd|mesa-vulkan-drivers) "; then
+            echo "W: Skipping autoremove because it listed a protected desktop package."
+        else
+            sudo DEBIAN_FRONTEND=noninteractive apt-get autoremove --purge -y || true
+        fi
+        sudo rm -f /var/lib/on-your-own/nvidia-installed.flag
+        if command -v update-initramfs >/dev/null 2>&1; then
+            sudo update-initramfs -u
+        fi
+        echo ""
+        echo "Done! Proprietary NVIDIA driver removed cleanly."
+        echo "Please reboot to return to open-source Intel/AMD/Nouveau drivers."
+        ;;
+    *)
+        echo "Cancelled. No changes were made."
+        ;;
+esac

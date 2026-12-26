@@ -27,6 +27,7 @@ podman
 podman-compose
 
 # Stage 4d: Gaming & direct .exe -> Proton launcher (umu-launcher runtime deps)
+steam-devices
 lutris
 gamemode
 mangohud

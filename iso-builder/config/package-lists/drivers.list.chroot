@@ -30,10 +30,13 @@ mesa-va-drivers
 mesa-vdpau-drivers
 libgl1-mesa-dri
 libglx-mesa0
+libvulkan1
 intel-media-va-driver
 libva2
 vulkan-tools
 mesa-utils
 
-# Helper to detect NVIDIA GPUs (proprietary driver stays optional)
+# GPU detection, NVIDIA helper & Secure Boot MOK status (proprietary driver stays optional)
+pciutils
+mokutil
 nvidia-detect

@@ -1,31 +1,98 @@
 #!/bin/sh
 set -e
 
-echo "========================================"
-echo "  On Your Own — Optional NVIDIA Setup"
-echo "========================================"
+echo "========================================================"
+echo "  On Your Own 1.5 — Optional NVIDIA Driver Setup"
+echo "  (64-bit + 32-bit libs & Vulkan ICDs for Gaming)"
+echo "========================================================"
 echo ""
-echo "By default, On Your Own uses open-source Intel/AMD drivers."
-echo "Checking for an NVIDIA GPU..."
+echo "By default, On Your Own uses open-source Intel/AMD Mesa & Vulkan drivers."
+echo "No real disk partitions are modified by this script."
 echo ""
 
-if command -v nvidia-detect >/dev/null 2>&1; then
-    nvidia-detect || true
+if [ -x /usr/local/bin/oyo-gpu-info ]; then
+    /usr/local/bin/oyo-gpu-info
+    echo ""
 fi
 
+if command -v nvidia-detect >/dev/null 2>&1; then
+    echo "--- nvidia-detect ---"
+    nvidia-detect || true
+    echo ""
+fi
+
+SB_STATE="unknown"
+if [ -d /sys/firmware/efi ] && command -v mokutil >/dev/null 2>&1; then
+    SB_RAW="$(mokutil --sb-state 2>/dev/null || true)"
+    case "$SB_RAW" in
+        *enabled*)  SB_STATE="enabled" ;;
+        *disabled*) SB_STATE="disabled" ;;
+    esac
+fi
+
+echo "=== UEFI Secure Boot Notice (current state: $SB_STATE) ==="
+echo "Because the proprietary NVIDIA kernel module is built locally via DKMS,"
+echo "UEFI Secure Boot will block it unless you do ONE of the following:"
+echo "  Option A (recommended if you want to keep Secure Boot ON):"
+echo "    1. After install, enroll the DKMS Machine Owner Key (MOK):"
+echo "         sudo mokutil --import /var/lib/dkms/mok.pub"
+echo "    2. Set a temporary one-time password when prompted."
+echo "    3. Reboot -> on the blue 'Perform MOK management' screen choose:"
+echo "         Enroll MOK -> Continue -> Yes -> enter password -> Reboot."
+echo "  Option B: Turn off Secure Boot in your UEFI/BIOS setup menu."
 echo ""
-echo "WARNING: Installing proprietary NVIDIA drivers requires an internet"
-echo "connection and, if UEFI Secure Boot is enabled, you may be prompted"
-echo "to enroll a MOK key after rebooting."
+echo "You can UNDO / remove the NVIDIA driver anytime with:"
+echo "  sudo remove-nvidia-driver"
+echo "  (or click 'Undo / Remove NVIDIA Driver' in the Welcome app)."
 echo ""
-printf "Continue and install nvidia-driver + firmware? [y/N]: "
+echo "Packages to install (requires internet):"
+echo "  nvidia-driver nvidia-driver-libs:i386"
+echo "  nvidia-vulkan-icd nvidia-vulkan-icd:i386"
+echo "  firmware-misc-nonfree linux-headers-amd64"
+echo ""
+printf "Continue and install NVIDIA drivers + 32-bit gaming libs? [y/N]: "
 read -r ans
 case "$ans" in
     y|Y|yes|YES)
+        # Ensure i386 and contrib/non-free/non-free-firmware are enabled
+        sudo dpkg --add-architecture i386
+        if [ -f /etc/apt/sources.list ] && ! grep -q "non-free-firmware" /etc/apt/sources.list; then
+            echo "I: Adding contrib non-free non-free-firmware to /etc/apt/sources.list..."
+            sudo sed -i 's/ main$/ main contrib non-free non-free-firmware/' /etc/apt/sources.list
+        fi
         sudo apt-get update
-        sudo apt-get install -y nvidia-driver firmware-misc-nonfree linux-headers-amd64
+        sudo DEBIAN_FRONTEND=noninteractive apt-get install -y \
+            nvidia-driver \
+            nvidia-driver-libs:i386 \
+            nvidia-vulkan-icd \
+            nvidia-vulkan-icd:i386 \
+            firmware-misc-nonfree \
+            linux-headers-amd64
+
+        sudo mkdir -p /var/lib/on-your-own
+        date -Is | sudo tee /var/lib/on-your-own/nvidia-installed.flag >/dev/null
+
         echo ""
-        echo "Done! Please reboot your PC to activate the NVIDIA driver."
+        echo "=== NVIDIA Driver Installation Complete ==="
+        if [ "$SB_STATE" = "enabled" ] && [ -f /var/lib/dkms/mok.pub ]; then
+            echo ""
+            echo "Secure Boot is ENABLED. To let the NVIDIA module load on reboot,"
+            printf "queue /var/lib/dkms/mok.pub for MOK enrollment now? [Y/n]: "
+            read -r mokans
+            case "${mokans:-y}" in
+                y|Y|yes|YES)
+                    sudo mokutil --import /var/lib/dkms/mok.pub
+                    echo "MOK key queued! Reboot now, then pick Enroll MOK -> Continue -> Yes."
+                    ;;
+                *)
+                    echo "Skipped MOK import. Run 'sudo mokutil --import /var/lib/dkms/mok.pub' before rebooting,"
+                    echo "or disable Secure Boot in UEFI/BIOS settings."
+                    ;;
+            esac
+        fi
+        echo ""
+        echo "Please reboot your PC to activate the NVIDIA driver."
+        echo "To undo later: sudo remove-nvidia-driver"
         ;;
     *)
         echo "Cancelled. No changes were made."

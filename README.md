@@ -1,21 +1,29 @@
-# On Your Own Linux 1.4
+# On Your Own Linux 1.5
 
-A custom, beginner-friendly, all-round **Debian Testing (`forky`, amd64)** live & installable Linux distribution featuring the **COSMIC desktop (`1.12.0`)**, **WhiteSur GTK + Inter/JetBrains Mono + original Aqua-inspired COSMIC styling**, **Brave Browser (sole default browser; Firefox removed)**, **direct Windows `.exe` → Proton launching (`umu-launcher 1.4.4`)**, and **`live-build`**.
+A custom, beginner-friendly, gaming-ready **Debian Testing (`forky`, amd64)** live & installable Linux distribution featuring the **COSMIC desktop (`1.12.0`)**, **64-bit & 32-bit Mesa/Vulkan gaming stack**, **Steam + GameMode + MangoHud + `steam-devices` + `umu-launcher 1.4.4`**, **WhiteSur GTK + Inter/JetBrains Mono + Aqua-inspired COSMIC styling**, **Brave Browser (sole default browser)**, and **`live-build`**.
 
-> **Public Download (no login required):** [GitHub Releases — Latest (`v1.4`)](https://github.com/bajai7457-ux/on-my-own/releases/latest)
-> *(Because GitHub Releases limits individual files to 2 GiB, download all `on-your-own-1.4-amd64.iso.part-*` files + `.sha256` and combine them using the instructions on the Release page.)*
+> **Public Download (no login required):** [GitHub Releases — Latest (`v1.5`)](https://github.com/bajai7457-ux/on-my-own/releases/latest)
+> *(Because GitHub Releases limits individual files to 2 GiB, download all `on-your-own-1.5-amd64.iso.part-*` files + `.sha256` and combine them using the instructions on the Release page.)*
 
 > **Safety Warning:** Always test newly built `.iso` images inside **QEMU** or **VirtualBox** first. Flashing an ISO to a USB drive or running the Calamares installer on a physical disk will **permanently erase all data** on the selected drive.
 
 ---
 
+## New in 1.5 (Gaming Out of the Box)
+
+- **Multiarch `i386` + `contrib`, `non-free`, `non-free-firmware`** enabled on both live and installed systems.
+- **Full 64-bit & 32-bit gaming stack:** `mesa-vulkan-drivers` (+`:i386`), `libvulkan1` (+`:i386`), `libgl1-mesa-dri` (+`:i386`), `libglx-mesa0` (+`:i386`), `mesa-va-drivers` (+`:i386`), `libva2` (+`:i386`), graphics firmware, `steam-installer`, `steam-devices` (controller udev rules), `gamemode` + `libgamemode0:i386` + `libgamemodeauto0:i386`, `mangohud` + `mangohud:i386`, `vulkan-tools`, `mesa-utils`, `pciutils`, `mokutil`, and `umu-launcher 1.4.4` (direct `.exe` → Proton).
+- **Proton-managed DXVK & VKD3D-Proton:** No separate system-wide `dxvk` package is installed; Steam Proton and `umu-run` bundle their own tested DXVK (DirectX 8–11) and VKD3D-Proton (DirectX 12).
+- **GPU detection, optional NVIDIA (+ 32-bit), Secure Boot guide & safe undo:** New **Graphics & GPU Drivers** card in the Welcome app powered by `/usr/local/bin/oyo-gpu-info`. Offers `install-nvidia-driver` (64-bit + `nvidia-driver-libs:i386` + `nvidia-vulkan-icd:i386`) with step-by-step **Secure Boot MOK** instructions and a safe **`remove-nvidia-driver`** undo script (guarded against touching COSMIC or Mesa).
+- **Heroic Games Launcher (Epic & GOG)** featured at the top of the Welcome app's Gaming Extras card, plus a **Gaming Check** button running `/usr/local/bin/oyo-gaming-check` for real-hardware verification.
+- **Anti-cheat note:** Kernel-level Windows anti-cheat games (e.g., *Valorant*, *Fortnite*, *Destiny 2*, *Call of Duty: Warzone/BO6*, *PUBG*, *Apex Legends* on Linux, *Rainbow Six Siege*, *Escape from Tarkov*) generally do **not** run on Linux/Proton.
+
 ## New in 1.4
 
-- **Built-in Mac-like look (openly licensed, no Apple logos/wallpapers):** Added `fonts-inter`, `fonts-jetbrains-mono`, `WhiteSur-Light` / `WhiteSur-Dark` GTK themes (MIT, installed via `0700-look-power.hook.chroot`), `Inter` as COSMIC system font, `JetBrains Mono` in COSMIC Terminal, and `Super+Space` for the COSMIC Launcher. Keeps the COSMIC dock (no Plank/Ulauncher), **Papirus-Dark** icons, and the original Aqua wave wallpaper.
+- **Built-in Mac-like look (openly licensed, no Apple logos/wallpapers):** Added `fonts-inter`, `fonts-jetbrains-mono`, `WhiteSur-Light` / `WhiteSur-Dark` GTK themes (MIT, installed via `0700-look-power.hook.chroot` with `--shell -i simple`), `Inter` as COSMIC system font, `JetBrains Mono` in COSMIC Terminal, and `Super+Space` for the COSMIC Launcher. Keeps the COSMIC dock (no Plank/Ulauncher), **Papirus-Dark** icons, and the original Aqua wave wallpaper.
 - **Power & battery backend:** Added `power-profiles-daemon` and `upower` in `config/package-lists/custom.list.chroot` (enabled at boot, checked for zero conflicting power tools). *Acer battery 0% diagnosis still awaits `/sys/class/power_supply` and `upower -d` output.*
 - **Firefox removed out of the box:** Removed `firefox-esr`; **Brave Browser** (official APT repo) is the default browser. *Legal note: Review Brave's [Terms of Use](https://brave.com/terms-of-use/) before publicly redistributing custom ISOs containing Brave.*
 - **First-boot greeter wallpaper & VM fixes:** Upgraded `oyo-sync-greeter-bg` (plus `/etc/skel/.local/state/cosmic/com.system76.CosmicBackground/v1/wallpapers`) so `cosmic-greeter-daemon` displays the Aqua wave wallpaper on very first boot; added systemd user env generator `60-oyo-virtio-wgpu` for `virtio-pci` dock rendering; switched GRUB `gfxpayload=keep`.
-- **Smaller SquashFS (< 4 GiB):** Diverted `/usr/bin/mksquashfs` inside `Dockerfile.builder` so `live-build` actually runs `xz -b 1M -Xbcj x86 -Xdict-size 100%`.
 
 ## New in 1.3 / 1.3.1
 
