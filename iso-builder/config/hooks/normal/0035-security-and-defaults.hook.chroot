@@ -1,7 +1,7 @@
 #!/bin/sh
 set -e
 
-echo "I: [On Your Own] Configuring UFW firewall defaults and Welcome App permissions..."
+echo "I: [Ajai core] Configuring UFW firewall defaults and Welcome App permissions..."
 chmod +x /usr/local/bin/on-your-own-welcome || true
 chmod -R a+rX /etc/skel/.config/autostart /etc/skel/.config/gtk-3.0 /etc/skel/.config/gtk-4.0 /etc/skel/.config/cosmic || true
 

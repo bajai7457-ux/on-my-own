@@ -87,7 +87,7 @@ def main():
         print(json.dumps(info))
         return
 
-    print("=== On Your Own — GPU & Graphics Info ===")
+    print("=== Ajai core — GPU & Graphics Info ===")
     if not gpus:
         print("GPUs: none detected")
     for g in gpus:

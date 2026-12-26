@@ -1,7 +1,7 @@
 #!/bin/sh
 set -e
 
-echo "I: [On Your Own] Customizing Calamares for Debian Testing (forky)..."
+echo "I: [Ajai core] Customizing Calamares for Debian Testing (forky)..."
 
 # Replace Debian's hardcoded "trixie" sources-final script so installed PCs stay on forky
 # with main contrib non-free non-free-firmware and preserve third-party repos in sources.list.d/
@@ -15,7 +15,7 @@ if [ -z "$CHROOT" ]; then
 fi
 
 cat <<'SOURCES' > "$CHROOT/etc/apt/sources.list"
-# On Your Own — Debian Testing (forky) package sources
+# Ajai core — Debian Testing (forky) package sources
 # Note: Debian Testing does not receive dedicated Debian Security Team updates until freeze.
 # Once forky becomes Debian 14 Stable, switch these entries to include forky-security and forky-updates.
 deb http://deb.debian.org/debian forky main contrib non-free non-free-firmware
@@ -32,10 +32,10 @@ if [ -f /usr/share/applications/calamares-install-debian.desktop ]; then
 [Desktop Entry]
 Type=Application
 Version=1.0
-Name=Install On Your Own
-GenericName=On Your Own Installer
+Name=Install Ajai core
+GenericName=Ajai core Installer
 Exec=calamares-install-debian
-Comment=Install On Your Own Linux to your computer
+Comment=Install Ajai core Linux to your computer
 Keywords=calamares;system;install;on-your-own;installer
 Icon=on-your-own-logo
 Terminal=false
@@ -48,7 +48,7 @@ fi
 # Fix upstream stray colon bug in add-calamares-desktop-icon if present
 if [ -f /usr/bin/add-calamares-desktop-icon ]; then
     sed -i "s/awk '{print \$3}'): do/awk '{print \$3}'); do/" /usr/bin/add-calamares-desktop-icon
-    sed -i 's/Install Debian/Install On Your Own/g' /usr/bin/add-calamares-desktop-icon
+    sed -i 's/Install Debian/Install Ajai core/g' /usr/bin/add-calamares-desktop-icon
 fi
 
 # Ensure Calamares brand icon & logo exist and are world-readable
@@ -140,7 +140,7 @@ trap cleanup EXIT
 
 apt_install_pkgs() {
     if [ -n "$MEDIUM_PATH" ]; then
-        echo "I: [On Your Own] Installing bootloader packages offline from $MEDIUM_PATH/oyo-apt: $*"
+        echo "I: [Ajai core] Installing bootloader packages offline from $MEDIUM_PATH/oyo-apt: $*"
         mkdir -p "$CHROOT$MEDIUM_PATH"
         if [ ! -f "$CHROOT$MEDIUM_PATH/oyo-apt/Packages.gz" ] && [ ! -f "$CHROOT$MEDIUM_PATH/oyo-apt/Packages" ]; then
             mount --bind "$MEDIUM_PATH" "$CHROOT$MEDIUM_PATH"
@@ -163,14 +163,14 @@ apt_install_pkgs() {
             -o APT::Get::List-Cleanup=0 \
             install "$@"
     else
-        echo "W: [On Your Own] Offline oyo-apt repo not found; falling back to online APT for: $*" >&2
+        echo "W: [Ajai core] Offline oyo-apt repo not found; falling back to online APT for: $*" >&2
         DEBIAN_FRONTEND=noninteractive chroot "$CHROOT" apt-get -y --no-install-recommends install "$@"
     fi
 }
 
 # Preserve Debian LUKS keyfile handling when encrypted root is selected
 if [ -f "$CHROOT/etc/crypttab" ] && grep -q "luks" "$CHROOT/etc/crypttab"; then
-    echo "I: [On Your Own] LUKS root detected; ensuring initramfs cryptsetup packages..."
+    echo "I: [Ajai core] LUKS root detected; ensuring initramfs cryptsetup packages..."
     if [ -d "$CHROOT/etc/initramfs-tools/conf.d" ]; then
         echo "UMASK=0077" > "$CHROOT/etc/initramfs-tools/conf.d/calamares-safe-initramfs.conf"
     fi
@@ -181,10 +181,10 @@ fi
 
 # Install UEFI or BIOS bootloader packages offline
 if [ -d /sys/firmware/efi/efivars ]; then
-    echo "I: [On Your Own] UEFI mode detected; installing grub-efi, shim-signed, efibootmgr..."
+    echo "I: [Ajai core] UEFI mode detected; installing grub-efi, shim-signed, efibootmgr..."
     apt_install_pkgs grub-efi grub-efi-amd64 grub-efi-amd64-bin grub-efi-amd64-signed shim-signed efibootmgr
 else
-    echo "I: [On Your Own] Legacy BIOS mode detected; installing grub-pc..."
+    echo "I: [Ajai core] Legacy BIOS mode detected; installing grub-pc..."
     apt_install_pkgs grub-pc
 fi
 
@@ -202,7 +202,7 @@ if [ -f /usr/bin/calamares-install-debian ] && [ ! -f /usr/bin/calamares-install
     mv /usr/bin/calamares-install-debian /usr/bin/calamares-install-debian.orig
     cat <<'EOF' > /usr/bin/calamares-install-debian
 #!/bin/sh
-# On Your Own pre-partition check: verify offline bootloader repo or network
+# Ajai core pre-partition check: verify offline bootloader repo or network
 if [ -x /usr/local/bin/oyo-check-install-ready ]; then
     /usr/local/bin/oyo-check-install-ready || exit $?
 fi
@@ -273,7 +273,7 @@ if old_block not in src:
 src = src.replace(old_block, new_block, 1)
 with open(path, "w", encoding="utf-8") as f:
     f.write(src)
-print("I: [On Your Own] Patched Calamares bootloader/main.py for removable UEFI fallback.")
+print("I: [Ajai core] Patched Calamares bootloader/main.py for removable UEFI fallback.")
 PYEOF
     python3 -m py_compile "$BOOTLOADER_PY"
 fi

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Pre-partition readiness check for On Your Own (Calamares installer).
+"""Pre-partition readiness check for Ajai core (Calamares installer).
 
 Ensures that either:
   1. The offline bootloader APT repository on the live ISO (/run/live/medium/oyo-apt)
@@ -99,7 +99,7 @@ def show_warning_dialog(title, body):
             text=title,
         )
         dlg.format_secondary_text(body)
-        dlg.set_title("On Your Own Installer — Cannot Continue")
+        dlg.set_title("Ajai core Installer — Cannot Continue")
         dlg.run()
         dlg.destroy()
         return True
@@ -108,7 +108,7 @@ def show_warning_dialog(title, body):
 
 
 def main():
-    ap = argparse.ArgumentParser(description="Verify On Your Own installer readiness before partitioning")
+    ap = argparse.ArgumentParser(description="Verify Ajai core installer readiness before partitioning")
     ap.add_argument("--cli", action="store_true", help="Print status to stdout/stderr without opening a GTK dialog")
     ap.add_argument("--mode", choices=("uefi", "bios"), help="Override boot mode detection")
     ap.add_argument("--repo-dir", help="Override offline APT repository path (for testing)")
@@ -143,13 +143,13 @@ def main():
         )
     reason_parts.append("• No internet connection to deb.debian.org was detected.")
 
-    title = "Cannot install On Your Own right now (no bootloader source)"
+    title = "Cannot install Ajai core right now (no bootloader source)"
     body = (
         "Installation was stopped BEFORE partitioning so your disk has NOT been touched.\n\n"
         + "\n".join(reason_parts)
         + "\n\nPlease either:\n"
         "  1. Connect to the internet (Ethernet or Wi-Fi) and launch the installer again, OR\n"
-        "  2. Re-create the On Your Own USB drive from the latest complete ISO (v1.5.1 or newer)."
+        "  2. Re-create the Ajai core USB drive from the latest complete ISO (v1.5.1 or newer)."
     )
     print(f"ERROR: {title}\n{body}", file=sys.stderr)
     if not args.cli and (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):

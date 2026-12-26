@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""On Your Own — Switch Desktop (GTK 3 GUI).
+"""Ajai core — Switch Desktop (GTK 3 GUI).
 
 Lets installed-system users choose between COSMIC (default), GNOME, KDE Plasma,
 XFCE, and Cinnamon. Downloads a desktop only when selected (after checking internet
@@ -19,7 +19,7 @@ gi.require_version("Gtk", "3.0")
 from gi.repository import Gtk, GLib
 
 DESKTOPS = [
-    ("cosmic",   "COSMIC",     "cosmic-greeter", 0.0, "Default On Your Own Wayland desktop (built in)"),
+    ("cosmic",   "COSMIC",     "cosmic-greeter", 0.0, "Default Ajai core Wayland desktop (built in)"),
     ("gnome",    "GNOME",      "GDM (gdm3)",     8.0, "Clean modern Wayland desktop (Ptyxis + GNOME Settings)"),
     ("kde",      "KDE Plasma", "SDDM",           8.0, "Customizable desktop familiar to Windows users (Konsole + System Settings)"),
     ("xfce",     "XFCE",       "LightDM",        4.0, "Fast, lightweight classic desktop (xfce4-terminal + Settings Manager)"),
@@ -72,7 +72,7 @@ def run_and_wait_in_terminal(script_body):
 
 class SwitchDesktopWindow(Gtk.Window):
     def __init__(self):
-        super().__init__(title="Switch Desktop — On Your Own")
+        super().__init__(title="Switch Desktop — Ajai core")
         self.set_default_size(720, 700)
         self.set_border_width(14)
 
@@ -129,7 +129,7 @@ class SwitchDesktopWindow(Gtk.Window):
         dm = os.path.basename(info.get("DISPLAY_MANAGER", "unknown"))
         if is_live:
             self.sub_lbl.set_text(
-                "Live USB mode detected. Install On Your Own to your disk to download and switch desktops."
+                "Live USB mode detected. Install Ajai core to your disk to download and switch desktops."
             )
         else:
             self.sub_lbl.set_text(

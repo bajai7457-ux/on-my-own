@@ -1,7 +1,7 @@
 #!/bin/sh
 set -e
 
-echo "I: [On Your Own] Enabling i386 multiarch and installing Steam + 32-bit Mesa/Vulkan/GameMode/MangoHud..."
+echo "I: [Ajai core] Enabling i386 multiarch and installing Steam + 32-bit Mesa/Vulkan/GameMode/MangoHud..."
 dpkg --add-architecture i386
 apt-get update
 # NOTE: Do NOT install separate system-wide dxvk or vkd3d packages — Proton ships its own DXVK & VKD3D-Proton.
@@ -17,7 +17,7 @@ DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
     libgamemode0:i386 \
     libgamemodeauto0:i386
 
-echo "I: [On Your Own] Adding Flathub helper (best-effort remote setup)..."
+echo "I: [Ajai core] Adding Flathub helper (best-effort remote setup)..."
 if command -v flatpak >/dev/null 2>&1; then
     flatpak remote-add --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo || \
         echo "W: Could not reach Flathub during build; run 'sudo enable-flathub' on first boot."

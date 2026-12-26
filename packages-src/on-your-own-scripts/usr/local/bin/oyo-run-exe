@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# On Your Own — Direct Windows .exe launcher using umu-launcher (Proton)
+# Ajai core — Direct Windows .exe launcher using umu-launcher (Proton)
 # Runs any clicked .exe from any folder or USB drive with an isolated per-exe prefix.
 # Supports --prefix <dir> so installed Windows apps launch in the exact prefix they were installed in,
 # and automatically registers newly installed programs in Applications with their name & icon.
 set -uo pipefail
 
-APP_NAME="On Your Own Proton Launcher"
+APP_NAME="Ajai core Proton Launcher"
 LOG_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/on-your-own/exe-launcher"
 PREFIX_ROOT="${XDG_DATA_HOME:-$HOME/.local/share}/oyo-exe-prefixes"
 UMU_DATA="${XDG_DATA_HOME:-$HOME/.local/share}/umu"
@@ -107,7 +107,7 @@ STAMP="$(date +%Y%m%d-%H%M%S)"
 LOG_FILE="${LOG_DIR}/${SAFE_NAME}-${PATH_HASH}-${STAMP}.log"
 
 {
-    echo "=== On Your Own Proton Launcher ==="
+    echo "=== Ajai core Proton Launcher ==="
     echo "Timestamp : $(date -Is)"
     echo "User      : $(id -un) (uid=$(id -u))"
     echo "Executable: $EXE_PATH"

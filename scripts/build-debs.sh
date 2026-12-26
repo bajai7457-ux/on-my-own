@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build versioned On Your Own .deb packages from packages-src/.
+# Build versioned Ajai core .deb packages from packages-src/.
 # Usage: scripts/build-debs.sh <version> [output-dir]
 # Example: scripts/build-debs.sh 1.6.0-1 iso-builder/config/packages.chroot
 set -euo pipefail
@@ -24,7 +24,7 @@ trap 'rm -rf "$STAGE_ROOT"' EXIT
 mkdir -p "$OUT_DIR"
 OUT_DIR="$(cd "$OUT_DIR" && pwd)"
 
-echo "I: Building On Your Own .deb packages version=$DEB_VER (upstream=$UPSTREAM_VER) -> $OUT_DIR"
+echo "I: Building Ajai core .deb packages version=$DEB_VER (upstream=$UPSTREAM_VER) -> $OUT_DIR"
 
 build_pkg() {
     local pkg="$1"
@@ -48,8 +48,8 @@ build_pkg() {
             sed -i -E \
                 "s/^( *version: *).*/\1${UPSTREAM_VER}/; \
                  s/^( *shortVersion: *).*/\1${UPSTREAM_VER}/; \
-                 s/^( *versionedName: *).*/\1On Your Own ${UPSTREAM_VER} (forky)/; \
-                 s/^( *shortVersionedName: *).*/\1On Your Own ${UPSTREAM_VER}/" \
+                 s/^( *versionedName: *).*/\1Ajai core ${UPSTREAM_VER} (forky)/; \
+                 s/^( *shortVersionedName: *).*/\1Ajai core ${UPSTREAM_VER}/" \
                 "$pdir/etc/calamares/branding/on-your-own/branding.desc"
         fi
     fi
@@ -73,7 +73,7 @@ Version: ${DEB_VER}
 Section: admin
 Priority: optional
 Architecture: all
-Maintainer: On Your Own Project <archive@on-your-own.invalid>
+Maintainer: Ajai core Project <archive@on-your-own.invalid>
 Homepage: https://github.com/bajai7457-ux/on-my-own
 Depends: ${depends}
 Description: ${short_desc}
@@ -93,13 +93,13 @@ EOF
 build_pkg \
     "on-your-own-archive-keyring" \
     "apt (>= 2.0)" \
-    "Signed APT archive keyring and repository for On Your Own" \
-    "Installs the public GPG archive signing key and deb822 APT source for On Your Own updates on GitHub Pages."
+    "Signed APT archive keyring and repository for Ajai core" \
+    "Installs the public GPG archive signing key and deb822 APT source for Ajai core updates on GitHub Pages."
 
 build_pkg \
     "on-your-own-scripts" \
     "python3, python3-gi, gir1.2-gtk-3.0, desktop-file-utils, libnotify-bin, curl" \
-    "Helper scripts, Welcome app, and Proton Windows integration for On Your Own" \
+    "Helper scripts, Welcome app, and Proton Windows integration for Ajai core" \
     "Provides oyo-run-exe, oyo-windows-apps, the Welcome app, GPU/NVIDIA helpers, desktop manager, VLC launcher, and offline installer readiness check. Never modifies files under /home." \
     '#!/bin/sh
 set -e
@@ -113,14 +113,14 @@ exit 0'
 build_pkg \
     "on-your-own-settings" \
     "on-your-own-scripts (>= ${DEB_VER})" \
-    "Default desktop and system settings for On Your Own (COSMIC)" \
+    "Default desktop and system settings for Ajai core (COSMIC)" \
     "Provides /etc/skel defaults (including Super tap for App Library and Super+Space for Launcher), GTK defaults, and system drop-ins. All /etc files are conffiles and upgrades never overwrite user settings in /home."
 
 build_pkg \
     "on-your-own-branding" \
     "base-files" \
-    "OS branding, wallpapers, icons, Plymouth, and Calamares theme for On Your Own" \
-    "Provides On Your Own logos, wallpapers, Plymouth splash, Calamares theme, and /usr/local/sbin/oyo-apply-branding (persisted across base-files upgrades)." \
+    "OS branding, wallpapers, icons, Plymouth, and Calamares theme for Ajai core" \
+    "Provides Ajai core logos, wallpapers, Plymouth splash, Calamares theme, and /usr/local/sbin/oyo-apply-branding (persisted across base-files upgrades)." \
     '#!/bin/sh
 set -e
 if [ -x /usr/local/sbin/oyo-apply-branding ]; then
@@ -143,11 +143,11 @@ Version: ${DEB_VER}
 Section: metapackages
 Priority: optional
 Architecture: all
-Maintainer: On Your Own Project <archive@on-your-own.invalid>
+Maintainer: Ajai core Project <archive@on-your-own.invalid>
 Homepage: https://github.com/bajai7457-ux/on-my-own
 Depends: on-your-own-archive-keyring (= ${DEB_VER}), on-your-own-scripts (= ${DEB_VER}), on-your-own-settings (= ${DEB_VER}), on-your-own-branding (= ${DEB_VER})
-Description: On Your Own Linux distribution packages (meta package)
- Keeps all On Your Own scripts, default settings, branding, and APT archive keyring synchronized and updated via apt.
+Description: Ajai core Linux distribution packages (meta package)
+ Keeps all Ajai core scripts, default settings, branding, and APT archive keyring synchronized and updated via apt.
 EOF
 dpkg-deb --root-owner-group --build "$META_DIR" "$OUT_DIR/on-your-own-meta_${DEB_VER}_all.deb"
 echo "I: Built $OUT_DIR/on-your-own-meta_${DEB_VER}_all.deb"

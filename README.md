@@ -1,4 +1,4 @@
-# On Your Own Linux 1.6.0
+# Ajai core Linux 1.6.0
 
 A custom, beginner-friendly, gaming-ready **Debian Testing (`forky`, amd64)** live & installable Linux distribution featuring **Super-key App Library**, **signed APT terminal updates (GitHub Pages)**, **automatic Proton Windows app shortcuts & uninstall**, **offline UEFI & BIOS Calamares installation**, the **COSMIC desktop (`1.12.0`)**, **64-bit & 32-bit Mesa/Vulkan gaming stack**, **Steam + GameMode + MangoHud + `steam-devices` + `umu-launcher 1.4.4`**, **WhiteSur GTK + Inter/JetBrains Mono + Aqua-inspired COSMIC styling**, **Brave Browser (sole default browser)**, and **`live-build`**.
 
@@ -12,7 +12,7 @@ A custom, beginner-friendly, gaming-ready **Debian Testing (`forky`, amd64)** li
 ## New in 1.6.0
 
 - **Super (Windows) key tap opens COSMIC App Library:** Bound bare `(modifiers: [Super])` to `System(AppLibrary)` in `/etc/skel/.config/cosmic/com.system76.CosmicSettings.Shortcuts/v1/custom` (live and new users). `Super+Space` still opens the Launcher and all other `Super+key` shortcuts still work.
-- **Updates through the terminal (signed APT repository on GitHub Pages):** All On Your Own files are packaged as versioned `.deb` packages (`on-your-own-archive-keyring`, `on-your-own-scripts`, `on-your-own-settings`, `on-your-own-branding`, `on-your-own-meta`). Tag pushes (`v*`) sign and publish the repo to `https://bajai7457-ux.github.io/on-my-own/` via GitHub Actions using the private key in GitHub Secret `OYO_APT_GPG_PRIVATE_KEY`. All `/etc` files are `dpkg` conffiles and `postinst` never touches `/home/*`, so updates never overwrite user settings.
+- **Updates through the terminal (signed APT repository on GitHub Pages):** All Ajai core files are packaged as versioned `.deb` packages (`on-your-own-archive-keyring`, `on-your-own-scripts`, `on-your-own-settings`, `on-your-own-branding`, `on-your-own-meta`). Tag pushes (`v*`) sign and publish the repo to `https://bajai7457-ux.github.io/on-my-own/` via GitHub Actions using the private key in GitHub Secret `OYO_APT_GPG_PRIVATE_KEY`. All `/etc` files are `dpkg` conffiles and `postinst` never touches `/home/*`, so updates never overwrite user settings.
   - **One-time setup for existing installs (`v1.5.1` or earlier):**
     ```bash
     sudo mkdir -p /etc/apt/keyrings && sudo curl -fsSL https://bajai7457-ux.github.io/on-my-own/on-your-own-archive-keyring.gpg -o /etc/apt/keyrings/on-your-own-archive-keyring.gpg && sudo curl -fsSL https://bajai7457-ux.github.io/on-my-own/on-your-own.sources -o /etc/apt/sources.list.d/on-your-own.sources && sudo apt update && sudo apt install -y on-your-own-meta
@@ -56,7 +56,7 @@ A custom, beginner-friendly, gaming-ready **Debian Testing (`forky`, amd64)** li
 - **GRUB 2.14 UEFI cleanup:** Removed missing `insmod efi_uga` and `insmod play` / `play` beep from `iso-builder/config/bootloaders/grub-pc/config.cfg`.
 - **LibreOffice native GTK3:** Added `libreoffice-gtk3` to fix Xwayland/X11 `gen` border artifacts.
 - **Welcome app titlebar contrast:** Added a styled dark `Gtk.HeaderBar` to `on-your-own-welcome`.
-- **COSMIC Greeter branding:** Set `LIVE_USER_FULLNAME="On Your Own Live"` in `/etc/live/config.conf.d/on-your-own.conf` and copied wallpaper + dark theme configs into `/var/lib/cosmic-greeter/.config/cosmic/`.
+- **COSMIC Greeter branding:** Set `LIVE_USER_FULLNAME="Ajai core Live"` in `/etc/live/config.conf.d/on-your-own.conf` and copied wallpaper + dark theme configs into `/var/lib/cosmic-greeter/.config/cosmic/`.
 
 ## Fixed in 1.2.2
 
@@ -67,7 +67,7 @@ A custom, beginner-friendly, gaming-ready **Debian Testing (`forky`, amd64)** li
 - **Fixed black screen / `xinit: connection to X server lost` loop under `cosmic-greeter` (Wayland):** Debian `live-config`'s `0140-xinit` script only skips X11 autostart for traditional display managers (`gdm3`, `sddm`, `kdm`, `lightdm`, `lxdm`, `nodm`, `slim`), not `cosmic-greeter`/`greetd`. Added `nox11autologin` to `--bootappend-live` in `iso-builder/auto/config`, and pre-created `/var/lib/live/config/xinit` (removing `/etc/profile.d/zz-live-config_xinit.sh`) in `0035-security-and-defaults.hook.chroot`.
 - **5-second auto-boot timeout:** Configured `set timeout=5` in `iso-builder/config/bootloaders/grub-pc/config.cfg` (UEFI GRUB) and `timeout 50` in `iso-builder/config/bootloaders/isolinux/isolinux.cfg` (BIOS ISOLINUX).
 
-*Workaround if booting an older `v1.2` USB:* highlight **On Your Own Live (amd64)** in GRUB, press `e`, append `nox11autologin` to the `linux` line, and press `Ctrl+X`.
+*Workaround if booting an older `v1.2` USB:* highlight **Ajai core Live (amd64)** in GRUB, press `e`, append `nox11autologin` to the `linux` line, and press `Ctrl+X`.
 
 ---
 
@@ -108,7 +108,7 @@ xdg-mime query default application/x-ms-dos-executable
 
 - **Base & Boot:** Debian Testing (`forky`, `amd64`), Linux kernel `7.3.9+deb14-amd64`, hybrid **BIOS + UEFI** boot (`xz` SquashFS)
 - **System Protection:** **Timeshift**, **Déjà Dup**, **UFW** firewall (enabled by default: deny incoming / allow outgoing) + **GUFW**, **Flatpak** with Flathub (+ `enable-flathub`)
-- **Desktop & Theme:** **COSMIC `1.12.0`** + **COSMIC Greeter** *(unofficial repo: [`lcheylus/cosmic-debian`](https://github.com/lcheylus/cosmic-debian))*, logo, 3 wallpapers (`aurora-night.jpg`, `dawn-ridge.jpg`, `ocean-contours.jpg`), COSMIC Dark + cyan accent & GTK3/4 dark theme, Plymouth boot splash, branded BIOS & UEFI menus, **On Your Own Welcome App**
+- **Desktop & Theme:** **COSMIC `1.12.0`** + **COSMIC Greeter** *(unofficial repo: [`lcheylus/cosmic-debian`](https://github.com/lcheylus/cosmic-debian))*, logo, 3 wallpapers (`aurora-night.jpg`, `dawn-ridge.jpg`, `ocean-contours.jpg`), COSMIC Dark + cyan accent & GTK3/4 dark theme, Plymouth boot splash, branded BIOS & UEFI menus, **Ajai core Welcome App**
 - **Daily Apps:** **Firefox ESR**, **LibreOffice**, **VLC**, **Papers** (PDF), **COSMIC Viewer**, **File Roller** (+ `zip`, `unzip`, `p7zip-full`, `unrar-free`)
 - **Programming:** **Git**, **Python 3.14** (`pip` + `venv`), **`build-essential`**, **VSCodium**, **Podman** + `podman-compose`
 - **Gaming:** **Steam** (`i386` multiarch), **Lutris**, **GameMode** (`amd64` + `i386`), **MangoHud** (`amd64` + `i386`), **`umu-launcher 1.4.4`** + direct `.exe` launcher

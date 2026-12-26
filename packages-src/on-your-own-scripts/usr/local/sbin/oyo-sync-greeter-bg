@@ -1,5 +1,5 @@
 #!/bin/sh
-# Sync On Your Own default wallpaper into:
+# Sync Ajai core default wallpaper into:
 #   1) /home/<user>/.local/state/cosmic/com.system76.CosmicBackground/v1/wallpapers
 #      (read by cosmic-greeter-daemon on FIRST boot before cosmic-bg has run)
 #   2) /var/cache/systemd/home/<user>/login-background

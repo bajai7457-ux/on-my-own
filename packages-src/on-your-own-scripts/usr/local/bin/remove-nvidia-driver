@@ -2,7 +2,7 @@
 set -e
 
 echo "========================================================"
-echo "  On Your Own 1.5 — Undo / Remove NVIDIA Driver"
+echo "  Ajai core 1.5 — Undo / Remove NVIDIA Driver"
 echo "========================================================"
 echo ""
 echo "This removes the proprietary NVIDIA driver and its 32-bit libraries"

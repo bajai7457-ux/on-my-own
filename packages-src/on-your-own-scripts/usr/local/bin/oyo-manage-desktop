@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# On Your Own — Desktop Environment Installer, Switcher, Profile Isolator & Recovery Manager
+# Ajai core — Desktop Environment Installer, Switcher, Profile Isolator & Recovery Manager
 # Supports: COSMIC (default), GNOME, KDE Plasma, XFCE, and Cinnamon.
 # Intended for INSTALLED systems only. Never deletes personal files in /home/<user>/.
 #
@@ -652,7 +652,7 @@ case "$ACTION" in
     install)
         require_root
         if is_live; then
-            echo "ERROR: Switch Desktop is only available on an installed On Your Own system, not the Live USB." >&2
+            echo "ERROR: Switch Desktop is only available on an installed Ajai core system, not the Live USB." >&2
             exit 3
         fi
         case "$DE" in
@@ -701,7 +701,7 @@ case "$ACTION" in
     switch)
         require_root
         if is_live; then
-            echo "ERROR: Switch Desktop is only available on an installed On Your Own system." >&2
+            echo "ERROR: Switch Desktop is only available on an installed Ajai core system." >&2
             exit 3
         fi
         case "$DE" in
@@ -749,7 +749,7 @@ case "$ACTION" in
         fi
         case "$DE" in
             gnome|kde|xfce|cinnamon) ;;
-            cosmic) echo "ERROR: COSMIC is the core On Your Own desktop and cannot be removed." >&2; exit 1 ;;
+            cosmic) echo "ERROR: COSMIC is the core Ajai core desktop and cannot be removed." >&2; exit 1 ;;
             *) echo "Usage: $0 remove <gnome|kde|xfce|cinnamon>" >&2; exit 1 ;;
         esac
         exec > >(tee -a "$LOG_FILE") 2>&1

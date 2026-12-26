@@ -2,11 +2,11 @@
 set -e
 
 echo "========================================================"
-echo "  On Your Own 1.5 — Optional NVIDIA Driver Setup"
+echo "  Ajai core 1.5 — Optional NVIDIA Driver Setup"
 echo "  (64-bit + 32-bit libs & Vulkan ICDs for Gaming)"
 echo "========================================================"
 echo ""
-echo "By default, On Your Own uses open-source Intel/AMD Mesa & Vulkan drivers."
+echo "By default, Ajai core uses open-source Intel/AMD Mesa & Vulkan drivers."
 echo "No real disk partitions are modified by this script."
 echo ""
 

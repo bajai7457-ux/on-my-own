@@ -1,5 +1,5 @@
 #!/bin/sh
-# On Your Own — conditional VLC launcher
+# Ajai core — conditional VLC launcher
 # Uses normal hardware-accelerated VLC whenever DRI3 is available (Intel/AMD GPUs, etc.).
 # Falls back to X11/software decoding ONLY when the X server lacks DRI3 or virtio-pci has no render node.
 

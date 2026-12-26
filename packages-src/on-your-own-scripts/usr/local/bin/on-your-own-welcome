@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# On Your Own — Welcome App (GTK 3)
+# Ajai core — Welcome App (GTK 3)
 import json
 import os
 import shutil
@@ -204,14 +204,14 @@ def load_gpu_info():
 
 class WelcomeWindow(Gtk.Window):
     def __init__(self):
-        super().__init__(title="Welcome to On Your Own")
+        super().__init__(title="Welcome to Ajai core")
         self.set_default_size(800, 680)
         self.set_position(Gtk.WindowPosition.CENTER)
         self.checks = []
 
         hb = Gtk.HeaderBar()
         hb.set_show_close_button(True)
-        hb.props.title = "Welcome to On Your Own"
+        hb.props.title = "Welcome to Ajai core"
         hb.get_style_context().add_class("titlebar")
         self.set_titlebar(hb)
 
@@ -246,7 +246,7 @@ class WelcomeWindow(Gtk.Window):
                     oyo_ver = v
             except Exception:
                 pass
-        t_lbl = Gtk.Label(label=f"Welcome to On Your Own {oyo_ver}", xalign=0)
+        t_lbl = Gtk.Label(label=f"Welcome to Ajai core {oyo_ver}", xalign=0)
         t_lbl.get_style_context().add_class("title-label")
         s_lbl = Gtk.Label(
             label="Debian Testing (forky)  •  COSMIC Desktop  •  Gaming Ready (Steam, Proton, GameMode, MangoHud)",
@@ -496,7 +496,7 @@ class WelcomeWindow(Gtk.Window):
         lines = [
             "#!/bin/sh",
             "set -e",
-            'echo "=== On Your Own — Installing Selected Apps ==="',
+            'echo "=== Ajai core — Installing Selected Apps ==="',
             'echo ""',
         ]
         if apt_pkgs:
@@ -523,7 +523,7 @@ class WelcomeWindow(Gtk.Window):
         verb = "Installing" if action == "install" else "Removing"
         lines = [
             "#!/bin/sh",
-            f'echo "=== On Your Own — {verb} {label} ==="',
+            f'echo "=== Ajai core — {verb} {label} ==="',
             'echo ""',
             f"sudo /usr/local/bin/oyo-manage-desktop {action} {de}",
             'STATUS=$?',

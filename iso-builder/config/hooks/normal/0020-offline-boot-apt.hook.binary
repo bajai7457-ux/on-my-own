@@ -1,8 +1,8 @@
 #!/bin/sh
 set -e
 
-echo "I: [On Your Own] Building offline bootloader APT repository (UEFI + BIOS) on ISO root..."
-echo "I: [On Your Own] pwd=$(pwd)"
+echo "I: [Ajai core] Building offline bootloader APT repository (UEFI + BIOS) on ISO root..."
+echo "I: [Ajai core] pwd=$(pwd)"
 
 if [ -d binary/live ]; then
     REPO_DIR="binary/oyo-apt"
@@ -27,7 +27,7 @@ repo_dir = sys.argv[1]
 mirror = "http://deb.debian.org/debian"
 index_url = f"{mirror}/dists/forky/main/binary-amd64/Packages.gz"
 
-print(f"I: [On Your Own] Fetching index: {index_url}")
+print(f"I: [Ajai core] Fetching index: {index_url}")
 raw_gz = urllib.request.urlopen(index_url, timeout=60).read()
 data = gzip.decompress(raw_gz).decode("utf-8", "replace")
 
@@ -91,7 +91,7 @@ while queue:
             if chosen not in seen:
                 queue.append(chosen)
         else:
-            print(f"W: [On Your Own] Unresolved virtual/missing dep: {name}")
+            print(f"W: [Ajai core] Unresolved virtual/missing dep: {name}")
         continue
     seen.add(name)
     r = pkgs[name]
@@ -133,7 +133,7 @@ for name in sorted(seen):
         f.write(blob)
     total_bytes += len(blob)
 
-print(f"I: [On Your Own] Downloaded {len(seen)} .deb packages ({total_bytes} bytes, {total_bytes/1048576:.2f} MiB) into {repo_dir}")
+print(f"I: [Ajai core] Downloaded {len(seen)} .deb packages ({total_bytes} bytes, {total_bytes/1048576:.2f} MiB) into {repo_dir}")
 PYEOF
 
 (
@@ -146,8 +146,8 @@ from datetime import datetime, timezone
 
 files = ["Packages", "Packages.gz"]
 lines = [
-    "Origin: On Your Own",
-    "Label: On Your Own Offline Bootloader Repository",
+    "Origin: Ajai core",
+    "Label: Ajai core Offline Bootloader Repository",
     "Suite: forky",
     "Codename: forky",
     "Architectures: amd64",
@@ -166,6 +166,6 @@ PYEOF
 )
 
 chmod -R a+rX "$REPO_DIR"
-echo "I: [On Your Own] Offline bootloader APT repo ready at $REPO_DIR:"
+echo "I: [Ajai core] Offline bootloader APT repo ready at $REPO_DIR:"
 ls -lh "$REPO_DIR/Packages" "$REPO_DIR/Packages.gz" "$REPO_DIR/Release"
-echo "I: [On Your Own] Package count: $(find "$REPO_DIR" -maxdepth 1 -name '*.deb' | wc -l), total size: $(du -sh "$REPO_DIR" | awk '{print $1}')"
+echo "I: [Ajai core] Package count: $(find "$REPO_DIR" -maxdepth 1 -name '*.deb' | wc -l), total size: $(du -sh "$REPO_DIR" | awk '{print $1}')"

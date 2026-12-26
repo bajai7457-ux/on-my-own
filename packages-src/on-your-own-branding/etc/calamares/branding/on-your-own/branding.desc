@@ -7,13 +7,13 @@ windowSize: 840px,600px
 windowPlacement: center
 
 strings:
-    productName:         On Your Own
-    shortProductName:    On Your Own
+    productName:         Ajai core
+    shortProductName:    Ajai core
     version:             1.5.1
     shortVersion:        1.5.1
-    versionedName:       On Your Own 1.5.1 (forky)
-    shortVersionedName:  On Your Own 1.5.1
-    bootloaderEntryName: OnYourOwn
+    versionedName:       Ajai core 1.5.1 (forky)
+    shortVersionedName:  Ajai core 1.5.1
+    bootloaderEntryName: AjaiCore
     productUrl:          https://github.com/bajai7457-ux/on-my-own
     supportUrl:          https://github.com/bajai7457-ux/on-my-own/issues
     knownIssuesUrl:      https://github.com/bajai7457-ux/on-my-own/issues

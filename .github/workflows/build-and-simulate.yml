@@ -1,4 +1,4 @@
-name: Build, Simulate & Release On Your Own ISO
+name: Build, Simulate & Release Ajai core ISO
 
 on:
   workflow_dispatch:
@@ -45,7 +45,7 @@ jobs:
       - name: Build Debian Testing (forky) live-build Docker image
         run: docker build -t oyo-builder:forky -f Dockerfile.builder .
 
-      - name: Fetch exact signed On Your Own .deb packages (1.6.0-1) from GitHub Pages
+      - name: Fetch exact signed Ajai core .deb packages (1.6.0-1) from GitHub Pages
         run: |
           mkdir -p iso-builder/config/packages.chroot /tmp/oyo-fetch
           rm -f iso-builder/config/packages.chroot/on-your-own-*.deb
@@ -91,7 +91,7 @@ jobs:
           rm -rf /tmp/oyo-fetch
           ls -lh iso-builder/config/packages.chroot/
 
-      - name: Build On Your Own 1.6.0 ISO
+      - name: Build Ajai core 1.6.0 ISO
         run: |
           chmod 0755 iso-builder/config/hooks/normal/0*.hook.* \
                      iso-builder/config/includes.chroot/usr/local/lib/umu/umu-run
@@ -315,7 +315,7 @@ jobs:
           REPO_DEBS=$(find iso-builder/binary/oyo-apt -maxdepth 1 -name '*.deb' | wc -l)
           REPO_SIZE=$(du -sh iso-builder/binary/oyo-apt | awk '{print $1}')
           cat <<EOF > /tmp/oyo-rel-notes.md
-          # On Your Own Linux 1.6.0 (amd64)
+          # Ajai core Linux 1.6.0 (amd64)
 
           **Super Key App Library, Signed Terminal APT Updates (GitHub Pages), and Automatic Windows Program Integration for Proton.**
 
@@ -344,7 +344,7 @@ jobs:
 
           gh release delete v1.6.0 --yes --cleanup-tag 2>/dev/null || true
           gh release create v1.6.0 \
-            --title "On Your Own Linux 1.6.0 (amd64)" \
+            --title "Ajai core Linux 1.6.0 (amd64)" \
             --notes-file /tmp/oyo-rel-notes.md \
             --target "${{ github.sha }}" \
             /tmp/oyo-rel/*
