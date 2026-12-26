@@ -184,9 +184,11 @@ jobs:
           grep -q "oyo-check-install-ready" iso-builder/chroot/usr/bin/calamares-install-debian
           echo "=== Verify v1.5 multiarch i386 & APT repositories ==="
           sudo chroot iso-builder/chroot dpkg --print-foreign-architectures | grep -qx "i386"
-          grep -q "contrib" iso-builder/chroot/etc/apt/sources.list
-          grep -q "non-free" iso-builder/chroot/etc/apt/sources.list
-          grep -q "non-free-firmware" iso-builder/chroot/etc/apt/sources.list
+          ls -la iso-builder/chroot/etc/apt/ iso-builder/chroot/etc/apt/sources.list.d/
+          APT_SRCS=$(ls iso-builder/chroot/etc/apt/sources.list iso-builder/chroot/etc/apt/sources.list.d/*.list iso-builder/chroot/etc/apt/sources.list.d/*.sources 2>/dev/null || true)
+          grep -q "contrib" $APT_SRCS
+          grep -q "non-free" $APT_SRCS
+          grep -q "non-free-firmware" $APT_SRCS
           echo "=== Verify v1.5 64-bit & 32-bit Mesa/Vulkan/GameMode/MangoHud/Steam stack ==="
           for p in \
             mesa-vulkan-drivers mesa-vulkan-drivers:i386 \
