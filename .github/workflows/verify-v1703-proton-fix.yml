@@ -1,0 +1,340 @@
+name: Verify AjaiCore 1.7.0-3 Proton App Launcher Fix (NO Publish)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  verify-1703:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Enable KVM and install tools
+        run: |
+          if [ -e /dev/kvm ]; then sudo chmod 666 /dev/kvm; fi
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq qemu-system-x86 qemu-utils ovmf gcc-mingw-w64-x86-64 curl e2fsprogs dpkg-dev apt-utils imagemagick
+
+      - name: Build candidate 1.7.0-3 .deb repo
+        run: |
+          mkdir -p /tmp/v1703/assets/repo/pool/main /tmp/v1703/assets/repo/dists/forky/main/binary-amd64 /tmp/v1703/assets/repo/dists/forky/main/binary-all
+          chmod 0755 scripts/build-debs.sh
+          scripts/build-debs.sh 1.7.0-3 /tmp/v1703/assets/repo/pool/main
+          (
+            cd /tmp/v1703/assets/repo
+            dpkg-scanpackages pool/main > dists/forky/main/binary-amd64/Packages
+            gzip -9kf dists/forky/main/binary-amd64/Packages
+            cp dists/forky/main/binary-amd64/Packages dists/forky/main/binary-all/Packages
+            gzip -9kf dists/forky/main/binary-all/Packages
+            apt-ftparchive -o APT::FTPArchive::Release::Origin="AjaiCore" \
+              -o APT::FTPArchive::Release::Label="AjaiCore Candidate Test" \
+              -o APT::FTPArchive::Release::Suite="forky" \
+              -o APT::FTPArchive::Release::Codename="forky" \
+              -o APT::FTPArchive::Release::Architectures="amd64 all" \
+              -o APT::FTPArchive::Release::Components="main" \
+              release dists/forky > dists/forky/Release
+          )
+          ls -lh /tmp/v1703/assets/repo/pool/main/
+
+      - name: Download AjaiCore v1.7 ISO from Release v1.7
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p /tmp/v1703/iso
+          gh release download v1.7 -R "${{ github.repository }}" \
+            -p 'ajaicore-1.7-amd64.iso.part-*' \
+            -D /tmp/v1703/iso
+          cat /tmp/v1703/iso/ajaicore-1.7-amd64.iso.part-* > /tmp/v1703/ajaicore-1.7.iso
+          rm -f /tmp/v1703/iso/ajaicore-1.7-amd64.iso.part-*
+          ls -lh /tmp/v1703/ajaicore-1.7.iso
+
+      - name: Build test Windows executables and verification script
+        run: |
+          # Space-path app that records its real cwd, argv, and prefix env marker
+          cat <<'CEOF' > /tmp/v1703/assets/space_app.c
+          #include <stdio.h>
+          #include <windows.h>
+          int main(int argc, char **argv) {
+              char cwd[MAX_PATH] = {0};
+              GetCurrentDirectoryA(sizeof(cwd), cwd);
+              FILE *f = fopen("space_app_ran.txt", "w");
+              if (!f) return 3;
+              fprintf(f, "CWD=%s\nARGC=%d\n", cwd, argc);
+              for (int i = 0; i < argc; i++) fprintf(f, "ARG[%d]=%s\n", i, argv[i]);
+              fclose(f);
+              return 0;
+          }
+          CEOF
+          x86_64-w64-mingw32-gcc -O2 /tmp/v1703/assets/space_app.c -o /tmp/v1703/assets/space_app.exe
+          curl -fsSL "https://www.7-zip.org/a/7z2409-x64.exe" -o /tmp/v1703/assets/7z2409-x64.exe
+
+          cat <<'EOF' > /tmp/v1703/assets/run_verify.sh
+          #!/usr/bin/env bash
+          set -uo pipefail
+          log() { sudo sh -c "cat >> /dev/ttyS0"; }
+          p() { printf '%s\n' "$1" | log; }
+
+          p "=== STEP 1: BEFORE UPGRADE (AjaiCore 1.7.0-2) ==="
+          cat /etc/os-release | grep -E '^(PRETTY_NAME|VERSION_ID|ID|ID_LIKE)=' | log
+          dpkg-query -W -f='${Package} ${Version}\n' ajaicore-archive-keyring ajaicore-scripts ajaicore-settings ajaicore-branding ajaicore-meta 2>&1 | log
+
+          mkdir -p "$HOME/Documents" "$HOME/Downloads/My Installers"
+          echo "KEEP_ME_1703" > "$HOME/Documents/keep-me.txt"
+          cp /mnt/7z2409-x64.exe "$HOME/Downloads/My Installers/7z2409-x64.exe"
+
+          # Install real 7-Zip on 1.7.0-2 (generates OLD broken-style .desktop without Path= or --workdir)
+          timeout 480 /usr/local/bin/ajaicore-run-exe "$HOME/Downloads/My Installers/7z2409-x64.exe" /S > /tmp/pre_7z.out 2>&1
+          RC_PRE7Z=$?
+          p "PRE_7Z_INST_RC=$RC_PRE7Z"
+
+          OLD_DESK="$(ls -1 "$HOME/.local/share/applications/oyo-win-"*.desktop 2>/dev/null | head -n 1 || true)"
+          SEVENZ_PFX="$(grep '^X-OYO-Prefix=' "$OLD_DESK" | cut -d= -f2-)"
+          p "--- OLD 1.7.0-2 7-Zip .desktop ---"
+          cat "$OLD_DESK" | log
+
+          # Seed a previously-broken Windows app entry in a path WITH spaces, double-quoted args,
+          # custom Work Dir, old oyo-run-exe, missing Path=, and accidental trailing /pfx!
+          BROKEN_PFX="$HOME/.local/share/oyo-exe-prefixes/my broken app-deadbeef1234"
+          mkdir -p "$BROKEN_PFX/pfx/drive_c/Program Files/My Broken App" "$BROKEN_PFX/pfx/drive_c/Program Files/My Broken App/Work Dir"
+          cp /mnt/space_app.exe "$BROKEN_PFX/pfx/drive_c/Program Files/My Broken App/My Space App.exe"
+          BROKEN_EXE="$BROKEN_PFX/pfx/drive_c/Program Files/My Broken App/My Space App.exe"
+          BROKEN_WD="$BROKEN_PFX/pfx/drive_c/Program Files/My Broken App/Work Dir"
+          # Simulate old 1.7.0-2 broken .desktop (no Path=, no --workdir, oyo-run-exe, double-quoted args, trailing /pfx)
+          BROKEN_DESK="$HOME/.local/share/applications/oyo-win-my-broken-app-deadbeef1234.desktop"
+          cat <<DEOF > "$BROKEN_DESK"
+          [Desktop Entry]
+          Type=Application
+          Version=1.0
+          Name=My Broken App
+          Comment=Windows program (AjaiCore Proton)
+          Exec=/usr/local/bin/oyo-run-exe --prefix "$BROKEN_PFX/pfx" "$BROKEN_EXE" "\\"-cfg\\"" "\\"C:\\\\My Dir\\\\a.ini\\""
+          Icon=application-x-ms-dos-executable
+          Terminal=false
+          Categories=Utility;
+          X-OYO-Windows-App=true
+          X-OYO-App-Id=my-broken-app-deadbeef1234
+          X-OYO-Prefix=$BROKEN_PFX/pfx
+          DEOF
+          chmod 0755 "$BROKEN_DESK"
+          mkdir -p "$HOME/.local/share/on-your-own/windows-apps"
+          python3 - "$BROKEN_PFX" "$BROKEN_EXE" "$BROKEN_DESK" "$HOME/.local/share/on-your-own/windows-apps/my-broken-app-deadbeef1234.json" <<'PY'
+          import json, sys
+          pfx, exe, desk, out = sys.argv[1:5]
+          json.dump({
+              "id": "my-broken-app-deadbeef1234",
+              "name": "My Broken App",
+              "prefix": pfx + "/pfx",
+              "target_exe": exe,
+              "args": '"-cfg" "C:\\My Dir\\a.ini"',
+              "desktop_file": desk,
+              "icon_file": "",
+              "icon_value": "application-x-ms-dos-executable",
+              "uninstall_cmd": ""
+          }, open(out, "w"), indent=2)
+          PY
+          # Copy 7-Zip's already-downloaded runtime setup marker (prefix already exists; copy real proton path via symlinks if needed)
+          ln -sfn "$SEVENZ_PFX/pfx" "$BROKEN_PFX/pfx_ref" 2>/dev/null || true
+
+          # Remove accidental /pfx real dir and symlink it -> . so it matches real umu-launcher layout,
+          # while testing a broken .desktop that passed .../pfx!
+          mv "$BROKEN_PFX/pfx/drive_c" "$BROKEN_PFX/drive_c"
+          rm -rf "$BROKEN_PFX/pfx"
+          ln -s . "$BROKEN_PFX/pfx"
+
+          p "=== STEP 2: UPGRADE VIA sudo apt update && sudo apt upgrade (NO full-upgrade!) ==="
+          sudo sh -c 'echo "deb [trusted=yes] file:/mnt/repo forky main" > /etc/apt/sources.list.d/ajaicore-1703-test.list'
+          # Restrict update strictly to test repo + report any held-back packages cleanly
+          sudo apt-get update -o Dir::Etc::sourcelist="sources.list.d/ajaicore-1703-test.list" -o Dir::Etc::sourceparts="-" -o APT::Get::List-Cleanup="0" > /tmp/apt_upd.log 2>&1
+          RC_UPD=$?
+          sudo DEBIAN_FRONTEND=noninteractive apt-get upgrade -y -o Dir::Etc::sourcelist="sources.list.d/ajaicore-1703-test.list" -o Dir::Etc::sourceparts="-" > /tmp/apt_upg.log 2>&1
+          RC_UPG=$?
+          p "APT_UPD_RC=$RC_UPD APT_UPG_RC=$RC_UPG"
+          cat /tmp/apt_upg.log | tail -n 30 | log
+          dpkg-query -W -f='${Package} ${Version} ${Status}\n' ajaicore-archive-keyring ajaicore-scripts ajaicore-settings ajaicore-branding ajaicore-meta 2>&1 | log
+          p "OS_VERSION_AFTER=$(grep '^VERSION_ID=' /etc/os-release)"
+          p "USER_DOC_AFTER=$(cat "$HOME/Documents/keep-me.txt")"
+
+          p "=== STEP 3: CHECK AUTOMATIC POSTINST REPAIR & OWNERSHIP ==="
+          ls -la "$HOME/.local/share/applications/"oyo-win-*.desktop 2>&1 | log
+          p "--- REPAIRED 7-Zip .desktop ---"
+          cat "$OLD_DESK" | log
+          desktop-file-validate "$OLD_DESK" 2>&1 | log && p "DFV_7ZIP=OK" || p "DFV_7ZIP=FAIL"
+          p "--- REPAIRED BROKEN SPACE-PATH .desktop ---"
+          cat "$BROKEN_DESK" | log
+          desktop-file-validate "$BROKEN_DESK" 2>&1 | log && p "DFV_BROKEN=OK" || p "DFV_BROKEN=FAIL"
+
+          # Verify repair ran as user (NOT root!)
+          BAD_OWN="$(find "$HOME/.local/share/applications" "$HOME/.local/share/on-your-own/windows-apps" -user root 2>/dev/null | wc -l)"
+          p "ROOT_OWNED_FILES_IN_HOME=$BAD_OWN"
+
+          p "=== STEP 4: LAUNCH PREVIOUSLY BROKEN 7-Zip VIA gio launch (same prefix, own folder) ==="
+          BEFORE_LOG="$(ls -1t "$HOME/.local/state/on-your-own/exe-launcher/"*.log 2>/dev/null | head -n 1 || true)"
+          DISPLAY="${DISPLAY:-:0}" WAYLAND_DISPLAY="${WAYLAND_DISPLAY:-wayland-1}" XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/1000}" \
+            gio launch "$OLD_DESK" > /tmp/gio_7z.out 2>&1 &
+          sleep 10
+          AFTER_LOG="$(ls -1t "$HOME/.local/state/on-your-own/exe-launcher/"*.log 2>/dev/null | head -n 1 || true)"
+          p "7Z_NEW_LOG=$AFTER_LOG"
+          grep -E "^(Executable|WorkDir|Prefix|ProtonPath):" "$AFTER_LOG" 2>&1 | log
+          pgrep -af "7zFM\.exe" 2>&1 | log || p "7ZFM_PROC=MISSING"
+          pkill -f "7zFM\.exe" 2>/dev/null || true
+          sleep 2
+
+          p "=== STEP 5: LAUNCH PREVIOUSLY BROKEN SPACE-PATH APP VIA gio launch ==="
+          # Reuse the already-downloaded Proton path from 7-Zip's prefix so test stays fast & deterministic
+          if [ -f "$SEVENZ_PFX/.ajaicore-proton-path" ]; then
+            cp "$SEVENZ_PFX/.ajaicore-proton-path" "$BROKEN_PFX/.ajaicore-proton-path"
+          fi
+          rm -f "$BROKEN_PFX/drive_c/Program Files/My Broken App/space_app_ran.txt"
+          DISPLAY="${DISPLAY:-:0}" WAYLAND_DISPLAY="${WAYLAND_DISPLAY:-wayland-1}" XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/1000}" \
+            gio launch "$BROKEN_DESK" > /tmp/gio_broken.out 2>&1 &
+          sleep 12
+          p "BROKEN_APP_MARKER:"
+          cat "$BROKEN_PFX/drive_c/Program Files/My Broken App/space_app_ran.txt" 2>&1 | log || p "BROKEN_MARKER=MISSING"
+          B_LOG="$(ls -1t "$HOME/.local/state/on-your-own/exe-launcher/"my-space-app*.log 2>/dev/null | head -n 1 || true)"
+          grep -E "^(Executable|WorkDir|Prefix|ProtonPath|ExtraArgs|INFO: Exited):" "$B_LOG" 2>&1 | log
+
+          p "=== STEP 6: NEWLY INSTALLED WINDOWS APP (PATH WITH SPACES + REAL .lnk WITH CUSTOM WORKDIR & QUOTED ARGS) ==="
+          NEW_PFX="$HOME/.local/share/oyo-exe-prefixes/new space app-cafebabe5678"
+          mkdir -p "$NEW_PFX/drive_c/Program Files/New Space App/Sub Bin" "$NEW_PFX/drive_c/Program Files/New Space App/App Data"
+          mkdir -p "$NEW_PFX/drive_c/ProgramData/Microsoft/Windows/Start Menu/Programs/New Space App"
+          ln -s . "$NEW_PFX/pfx"
+          cp /mnt/space_app.exe "$NEW_PFX/drive_c/Program Files/New Space App/Sub Bin/New Space App.exe"
+          [ -f "$SEVENZ_PFX/.ajaicore-proton-path" ] && cp "$SEVENZ_PFX/.ajaicore-proton-path" "$NEW_PFX/.ajaicore-proton-path"
+
+          python3 - "$NEW_PFX/drive_c/ProgramData/Microsoft/Windows/Start Menu/Programs/New Space App/New Space App.lnk" <<'PY'
+          import struct, sys
+          def wstr(s):
+              return struct.pack("<H", len(s)) + s.encode("utf-16-le")
+          hdr = bytearray(0x4C)
+          struct.pack_into("<I", hdr, 0, 0x4C)
+          # HasLinkInfo(0x02) | HasWorkingDir(0x10) | HasArguments(0x20) | IsUnicode(0x80) | HasExpString(0x200)
+          struct.pack_into("<I", hdr, 0x14, 0x02 | 0x10 | 0x20 | 0x80 | 0x200)
+          base = b"C:\\Program Files\\New Space App\\Sub Bin\\New Space App.exe\x00"
+          suf = b"\x00"
+          info_hdr = struct.pack("<IIIIIII", 28 + len(base) + len(suf), 28, 1, 0, 28, 0, 28 + len(base))
+          link_info = info_hdr + base + suf
+          wd = wstr(r"C:\Program Files\New Space App\App Data")
+          args = wstr(r'"-mode" "My Config File.ini"')
+          blk = bytearray(788)
+          struct.pack_into("<II", blk, 0, 788, 0xA0000001)
+          exp = r"%ProgramFiles%\New Space App\Sub Bin\New Space App.exe"
+          blk[8:8 + len(exp)] = exp.encode("cp1252")
+          blk[268:268 + len(exp.encode("utf-16-le"))] = exp.encode("utf-16-le")
+          open(sys.argv[1], "wb").write(bytes(hdr) + link_info + wd + args + bytes(blk) + b"\x00\x00\x00\x00")
+          PY
+
+          /usr/local/bin/ajaicore-windows-apps scan --prefix "$NEW_PFX" --quiet 2>&1 | log
+          NEW_DESK="$(grep -l "Name=New Space App" "$HOME/.local/share/applications/oyo-win-"*.desktop 2>/dev/null | head -n 1 || true)"
+          p "--- NEW 1.7.0-3 .desktop ---"
+          cat "$NEW_DESK" | log
+          desktop-file-validate "$NEW_DESK" 2>&1 | log && p "DFV_NEW=OK" || p "DFV_NEW=FAIL"
+
+          rm -f "$NEW_PFX/drive_c/Program Files/New Space App/App Data/space_app_ran.txt"
+          DISPLAY="${DISPLAY:-:0}" WAYLAND_DISPLAY="${WAYLAND_DISPLAY:-wayland-1}" XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/1000}" \
+            gio launch "$NEW_DESK" > /tmp/gio_new.out 2>&1 &
+          sleep 12
+          p "NEW_APP_MARKER:"
+          cat "$NEW_PFX/drive_c/Program Files/New Space App/App Data/space_app_ran.txt" 2>&1 | log || p "NEW_MARKER=MISSING"
+
+          p "=== STEP 7: VERIFY ERROR NOTIFICATION + LOG ON FAILURE ==="
+          mkdir -p /tmp/fakebin
+          cat <<'NEOF' > /tmp/fakebin/notify-send
+          #!/bin/sh
+          echo "NOTIFY_CALLED: $*" >> /tmp/notify_capture.log
+          NEOF
+          chmod 0755 /tmp/fakebin/notify-send
+          PATH="/tmp/fakebin:$PATH" /usr/local/bin/ajaicore-run-exe "/tmp/does not exist/missing.exe" > /tmp/fail.out 2>&1
+          p "FAIL_TEST_RC=$?"
+          cat /tmp/notify_capture.log 2>&1 | log || p "NOTIFY_CAPTURE=MISSING"
+          ls -1t "$HOME/.local/state/on-your-own/exe-launcher/"missing-*.log 2>/dev/null | head -n 1 | xargs -r cat | log
+
+          p "=== VERIFY_1703_DONE ==="
+          sleep 2
+          sudo poweroff
+          EOF
+          chmod 0755 /tmp/v1703/assets/run_verify.sh
+          truncate -s 64M /tmp/v1703/assets.img
+          mkfs.ext4 -q -F -L v1703 /tmp/v1703/assets.img
+          mkdir -p /tmp/v1703/mnt
+          sudo mount -o loop /tmp/v1703/assets.img /tmp/v1703/mnt
+          sudo cp -a /tmp/v1703/assets/. /tmp/v1703/mnt/
+          sudo umount /tmp/v1703/mnt
+
+      - name: Boot AjaiCore v1.7 live ISO and run 1.7.0-3 verification
+        run: |
+          cp /usr/share/OVMF/OVMF_VARS_4M.fd /tmp/v1703/OVMF_VARS.fd
+          KVM_ARGS="-enable-kvm -cpu host"; [ -e /dev/kvm ] || KVM_ARGS="-cpu qemu64"
+          qemu-system-x86_64 $KVM_ARGS -m 6144 -smp 4 \
+            -machine q35 \
+            -drive if=pflash,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.fd \
+            -drive if=pflash,format=raw,file=/tmp/v1703/OVMF_VARS.fd \
+            -cdrom /tmp/v1703/ajaicore-1.7.iso \
+            -drive file=/tmp/v1703/assets.img,format=raw,if=virtio \
+            -vga virtio -display none \
+            -qmp unix:/tmp/v1703/qmp.sock,server,nowait \
+            -serial file:/tmp/v1703/serial.log \
+            -netdev user,id=net0 -device virtio-net-pci,netdev=net0 \
+            -daemonize -pidfile /tmp/v1703/qemu.pid
+
+          python3 - <<'PY'
+          import json, socket, time
+          s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+          for _ in range(30):
+              try:
+                  s.connect("/tmp/v1703/qmp.sock"); break
+              except OSError:
+                  time.sleep(0.5)
+          f = s.makefile("r"); f.readline()
+          def cmd(c, **args):
+              s.sendall((json.dumps({"execute": c, "arguments": args}) + "\n").encode())
+              while True:
+                  line = f.readline()
+                  if not line: return {}
+                  d = json.loads(line)
+                  if "return" in d or "error" in d: return d
+          def key(k, hold=0.08):
+              cmd("send-key", keys=[{"type": "qcode", "data": p} for p in k.split("-")], **{"hold-time": int(hold*1000)})
+          MAP = {" ":"spc","-":"minus","=":"equal","/":"slash",".":"dot",",":"comma",";":"semicolon",":":"shift-semicolon",
+                 "&":"shift-7","|":"shift-backslash","(":"shift-9",")":"shift-0","_":"shift-minus",">":"shift-dot",
+                 '"':"shift-apostrophe","'":"apostrophe","\n":"ret"}
+          def type_str(text, delay=0.05):
+              for ch in text:
+                  if ch in MAP: key(MAP[ch])
+                  elif ch.isupper(): key("shift-" + ch.lower())
+                  else: key(ch)
+                  time.sleep(delay)
+          cmd("qmp_capabilities")
+          time.sleep(75)
+          type_str("live\n", 0.1)
+          time.sleep(22)
+          key("meta_l-t", 0.12)
+          time.sleep(5)
+          type_str("sudo mkdir -p /mnt && sudo mount -L v1703 /mnt && bash /mnt/run_verify.sh\n", 0.04)
+          t0 = time.time()
+          while time.time() - t0 < 720:
+              try:
+                  if "VERIFY_1703_DONE" in open("/tmp/v1703/serial.log", errors="replace").read():
+                      print("VERIFY_1703_DONE detected!")
+                      break
+              except OSError:
+                  pass
+              time.sleep(5)
+          time.sleep(5)
+          PY
+
+          cat /tmp/v1703/serial.log || true
+
+      - name: Upload verification proof log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: verify-1703-proton-fix-proof
+          path: /tmp/v1703/serial.log
+          retention-days: 7

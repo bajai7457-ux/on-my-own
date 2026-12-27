@@ -4,10 +4,10 @@
 # Example: scripts/build-debs.sh 1.7.0-2 build/debs
 set -euo pipefail
 
-RAW_VER="${1:-1.7.0-2}"
+RAW_VER="${1:-1.7.0-3}"
 OUT_DIR="${2:-build/debs}"
 
-# Strip optional leading 'v' from git tags (e.g. v1.7 -> 1.7.0-2)
+# Strip optional leading 'v' from git tags (e.g. v1.7 -> 1.7.0-3)
 RAW_VER="${RAW_VER#v}"
 case "$RAW_VER" in
     *-*) DEB_VER="$RAW_VER" ;;
@@ -151,6 +151,26 @@ ln -sf /usr/local/bin/ajaicore-manage-desktop /usr/bin/ajaicore-manage-desktop
 ln -sf /usr/local/bin/ajaicore-manage-desktop /usr/bin/oyo-manage-desktop
 ln -sf /usr/local/bin/ajaicore-switch-desktop /usr/bin/ajaicore-switch-desktop
 ln -sf /usr/local/bin/ajaicore-switch-desktop /usr/bin/oyo-switch-desktop
+# Repair already-broken Proton Windows app launchers in place for existing users (as each user)
+if [ -x /usr/local/bin/ajaicore-windows-apps ] && command -v getent >/dev/null 2>&1; then
+    getent passwd | awk -F: '\''$3 >= 1000 && $3 < 65534 && $6 ~ "^/home/" {print $1 "\t" $6}'\'' | while IFS="$(printf '\''\t'\'')" read -r u h; do
+        [ -d "$h" ] || continue
+        has_win=0
+        for p in "$h/.local/share/applications"/oyo-win-*.desktop "$h/.local/share/applications"/ajaicore-win-*.desktop "$h/.local/share/on-your-own/windows-apps"/*.json; do
+            if [ -e "$p" ]; then
+                has_win=1
+                break
+            fi
+        done
+        if [ "$has_win" -eq 1 ]; then
+            if command -v runuser >/dev/null 2>&1; then
+                runuser -u "$u" -- env HOME="$h" XDG_DATA_HOME="$h/.local/share" /usr/local/bin/ajaicore-windows-apps repair --quiet || true
+            else
+                su -s /bin/sh "$u" -c "HOME='\''$h'\'' XDG_DATA_HOME='\''$h/.local/share'\'' /usr/local/bin/ajaicore-windows-apps repair --quiet" || true
+            fi
+        fi
+    done
+fi
 if command -v update-desktop-database >/dev/null 2>&1; then
     update-desktop-database -q /usr/share/applications || true
 fi

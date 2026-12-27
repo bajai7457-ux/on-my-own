@@ -91,18 +91,40 @@ def prefix_pfx_dir(prefix: Path) -> Path:
     return prefix
 
 
+def _default_user_dir(pfx_dir: Path) -> Path:
+    users_dir = pfx_dir / "drive_c" / "users"
+    for preferred in ("steamuser", os.environ.get("USER", "")):
+        if preferred and (users_dir / preferred).is_dir():
+            return users_dir / preferred
+    if users_dir.is_dir():
+        for u in sorted(users_dir.iterdir()):
+            if u.is_dir() and u.name.lower() != "public":
+                return u
+    return users_dir / "steamuser"
+
+
 def resolve_windows_path(win_path: str, pfx_dir: Path, base_dir: Path = None):
     """Map a Windows path like C:\\Program Files\\App\\app.exe to a case-insensitive Linux Path."""
     if not win_path:
         return None
     cleaned = win_path.strip().strip('"').replace("\x00", "")
-    # Expand common Windows env vars inside Wine
     drive_c = pfx_dir / "drive_c"
+    user_dir = _default_user_dir(pfx_dir)
+    # Expand common Windows env vars inside Wine/Proton (longest keys first)
     env_map = {
-        "%programfiles%": str(drive_c / "Program Files"),
+        "%commonprogramfiles(x86)%": str(drive_c / "Program Files (x86)" / "Common Files"),
+        "%commonprogramfiles%": str(drive_c / "Program Files" / "Common Files"),
         "%programfiles(x86)%": str(drive_c / "Program Files (x86)"),
+        "%programw6432%": str(drive_c / "Program Files"),
+        "%programfiles%": str(drive_c / "Program Files"),
+        "%localappdata%": str(user_dir / "AppData" / "Local"),
+        "%appdata%": str(user_dir / "AppData" / "Roaming"),
+        "%userprofile%": str(user_dir),
+        "%public%": str(drive_c / "users" / "Public"),
         "%systemroot%": str(drive_c / "windows"),
         "%windir%": str(drive_c / "windows"),
+        "%temp%": str(user_dir / "Temp"),
+        "%tmp%": str(user_dir / "Temp"),
     }
     low = cleaned.lower()
     for k, v in env_map.items():
@@ -144,11 +166,22 @@ def resolve_windows_path(win_path: str, pfx_dir: Path, base_dir: Path = None):
             return None
         target_low = part.lower()
         matched = None
+        short_prefix = None
+        if "~" in target_low:
+            m = re.match(r"^([^~]+)~\d+(\..*)?$", target_low)
+            if m:
+                short_prefix = (m.group(1), m.group(2) or "")
         try:
             for entry in os.scandir(cur):
-                if entry.name.lower() == target_low:
+                en_low = entry.name.lower()
+                if en_low == target_low:
                     matched = Path(entry.path)
                     break
+                if short_prefix and matched is None:
+                    sp, sext = short_prefix
+                    compact = re.sub(r"[^a-z0-9]", "", en_low.split(".")[0]) if not sext else re.sub(r"[^a-z0-9]", "", os.path.splitext(en_low)[0])
+                    if compact.startswith(sp) and (not sext or en_low.endswith(sext)):
+                        matched = Path(entry.path)
         except OSError:
             return None
         if matched is None:
@@ -178,8 +211,17 @@ def _read_wstr(buf: bytes, off: int) -> str:
 
 
 def parse_lnk(path: Path) -> dict:
-    """Minimal [MS-SHLLINK] (.lnk) parser extracting target path, args, working dir, icon."""
-    out = {"target": "", "args": "", "workdir": "", "icon": "", "icon_index": 0, "name": path.stem}
+    """[MS-SHLLINK] (.lnk) parser extracting target, exp_target, rel_path, args, workdir, icon."""
+    out = {
+        "target": "",
+        "exp_target": "",
+        "rel_path": "",
+        "args": "",
+        "workdir": "",
+        "icon": "",
+        "icon_index": 0,
+        "name": path.stem,
+    }
     try:
         data = path.read_bytes()
     except OSError:
@@ -207,26 +249,27 @@ def parse_lnk(path: Path) -> dict:
         info_size = struct.unpack_from("<I", data, pos)[0]
         hdr_size = struct.unpack_from("<I", data, pos + 4)[0]
         info_flags = struct.unpack_from("<I", data, pos + 8)[0]
-        if info_flags & 0x01:
-            base_off = struct.unpack_from("<I", data, pos + 16)[0]
-            suffix_off = struct.unpack_from("<I", data, pos + 24)[0]
-            chunk = data[pos:pos + info_size]
-            base = _read_cstr(chunk, base_off)
-            suffix = _read_cstr(chunk, suffix_off)
-            if hdr_size >= 0x24 and pos + 36 <= len(data):
-                ubase_off = struct.unpack_from("<I", chunk, 28)[0]
-                usuffix_off = struct.unpack_from("<I", chunk, 32)[0]
-                ubase = _read_wstr(chunk, ubase_off)
-                usuffix = _read_wstr(chunk, usuffix_off)
-                if ubase:
-                    base = ubase
-                if usuffix:
-                    suffix = usuffix
-            if base and suffix and not base.endswith("\\") and not suffix.startswith("\\"):
-                out["target"] = base + "\\" + suffix
-            else:
-                out["target"] = base + suffix
-        pos += info_size
+        if info_size >= 28 and pos + info_size <= len(data):
+            if info_flags & 0x01:
+                base_off = struct.unpack_from("<I", data, pos + 16)[0]
+                suffix_off = struct.unpack_from("<I", data, pos + 24)[0]
+                chunk = data[pos:pos + info_size]
+                base = _read_cstr(chunk, base_off)
+                suffix = _read_cstr(chunk, suffix_off)
+                if hdr_size >= 0x24 and len(chunk) >= 36:
+                    ubase_off = struct.unpack_from("<I", chunk, 28)[0]
+                    usuffix_off = struct.unpack_from("<I", chunk, 32)[0]
+                    ubase = _read_wstr(chunk, ubase_off)
+                    usuffix = _read_wstr(chunk, usuffix_off)
+                    if ubase:
+                        base = ubase
+                    if usuffix:
+                        suffix = usuffix
+                if base and suffix and not base.endswith("\\") and not suffix.startswith("\\"):
+                    out["target"] = base + "\\" + suffix
+                else:
+                    out["target"] = base + suffix
+            pos += info_size
 
     def read_string_data():
         nonlocal pos
@@ -242,13 +285,12 @@ def parse_lnk(path: Path) -> dict:
         pos += n
         return raw.decode("cp1252", errors="replace")
 
-    rel_path = ""
     if has_name:
         desc = read_string_data()
         if desc and len(desc) < 60 and not desc.startswith("http"):
             out["name"] = out["name"] or desc
     if has_rel:
-        rel_path = read_string_data()
+        out["rel_path"] = read_string_data()
     if has_workdir:
         out["workdir"] = read_string_data()
     if has_args:
@@ -256,12 +298,51 @@ def parse_lnk(path: Path) -> dict:
     if has_icon:
         out["icon"] = read_string_data()
 
-    if not out["target"] and rel_path:
-        if out["workdir"]:
-            out["target"] = out["workdir"].rstrip("\\") + "\\" + rel_path.lstrip("\\")
-        else:
-            out["target"] = rel_path
+    # Parse ExtraData blocks (EnvironmentVariableDataBlock 0xA0000001)
+    while pos + 4 <= len(data):
+        blk_size = struct.unpack_from("<I", data, pos)[0]
+        if blk_size < 4 or pos + blk_size > len(data):
+            break
+        if blk_size >= 8:
+            sig = struct.unpack_from("<I", data, pos + 4)[0]
+            if sig == 0xA0000001 and blk_size >= 788:
+                ansi = _read_cstr(data, pos + 8) if data[pos + 8:pos + 9] != b"\x00" else ""
+                uni = _read_wstr(data, pos + 268) if data[pos + 268:pos + 270] != b"\x00\x00" else ""
+                out["exp_target"] = (uni or ansi).strip()
+        pos += blk_size
+
+    if not out["target"] and out["exp_target"]:
+        out["target"] = out["exp_target"]
     return out
+
+
+def resolve_lnk_target(info: dict, lnk_path: Path, pfx_dir: Path):
+    """Resolve the real executable Path for a parsed .lnk shortcut."""
+    candidates = []
+    if info.get("target"):
+        candidates.append((info["target"], lnk_path.parent))
+    if info.get("rel_path"):
+        candidates.append((info["rel_path"], lnk_path.parent))
+        if info.get("workdir"):
+            wd = resolve_windows_path(info["workdir"], pfx_dir, base_dir=lnk_path.parent)
+            if wd and wd.is_dir():
+                candidates.append((info["rel_path"], wd))
+    if info.get("exp_target"):
+        candidates.append((info["exp_target"], lnk_path.parent))
+    for raw, base in candidates:
+        res = resolve_windows_path(raw, pfx_dir, base_dir=base)
+        if res and res.is_file():
+            return res
+    return None
+
+
+def resolve_lnk_workdir(info: dict, target_path: Path, pfx_dir: Path) -> Path:
+    """Resolve the .lnk WorkingDirectory if valid, else fall back to the executable's own folder."""
+    if info.get("workdir"):
+        wd = resolve_windows_path(info["workdir"], pfx_dir, base_dir=target_path.parent)
+        if wd and wd.is_dir():
+            return wd
+    return target_path.parent
 
 
 def _unescape_reg(val: str) -> str:
@@ -528,49 +609,222 @@ def collect_snapshot(prefix: Path) -> dict:
     return {"lnks": sorted(set(lnks)), "exes": sorted(set(exes))}
 
 
+def _desktop_value(s: str) -> str:
+    """Sanitize single-line XDG Desktop Entry string values (Name=, Comment=, Path=)."""
+    return (s or "").replace("\r", " ").replace("\n", " ").replace("\x00", "").strip()
+
+
 def _desktop_escape(s: str) -> str:
+    """Escape field codes (%) in an XDG Exec= line."""
     return s.replace("%", "%%")
 
 
 def _exec_arg(s: str) -> str:
-    escaped = s.replace("\\", "\\\\").replace('"', '\\"').replace("$", "\\$").replace("`", "\\`")
-    return f'"{escaped}"'
+    """Quote and escape one argument for an XDG Desktop Entry Exec= line.
+
+    Per the XDG Desktop Entry Spec:
+      1. Inside double quotes in Exec=, escape: \\, ", `, $
+      2. Desktop Entry string unescaping runs BEFORE Exec= parsing, so double backslashes again.
+    """
+    inner = s.replace("\\", "\\\\").replace('"', '\\"').replace("`", "\\`").replace("$", "\\$")
+    # Second pass for desktop-entry string escaping of backslash:
+    inner = inner.replace("\\", "\\\\")
+    return f'"{inner}"'
 
 
-def register_app(prefix: Path, name: str, target_exe: Path, args: str = "", icon_src: Path = None, icon_index: int = 0, uninstall_cmd: str = "") -> dict:
+def _split_windows_args(args: str) -> list:
+    """Split a Windows command-line argument string without keeping stray outer quotes."""
+    tokens = []
+    if not args:
+        return tokens
+    i = 0
+    n = len(args)
+    while i < n:
+        while i < n and args[i].isspace():
+            i += 1
+        if i >= n:
+            break
+        cur = []
+        in_quote = False
+        while i < n:
+            ch = args[i]
+            if ch == "\\":
+                # Count consecutive backslashes (Windows CommandLineToArgvW rules)
+                j = i
+                while j < n and args[j] == "\\":
+                    j += 1
+                bs = j - i
+                if j < n and args[j] == '"':
+                    cur.append("\\" * (bs // 2))
+                    if bs % 2 == 1:
+                        cur.append('"')
+                        i = j + 1
+                    else:
+                        in_quote = not in_quote
+                        i = j + 1
+                else:
+                    cur.append("\\" * bs)
+                    i = j
+            elif ch == '"':
+                in_quote = not in_quote
+                i += 1
+            elif ch.isspace() and not in_quote:
+                break
+            else:
+                cur.append(ch)
+                i += 1
+        tok = "".join(cur)
+        if tok or in_quote:
+            tokens.append(tok)
+    return tokens
+
+
+def _normalize_prefix_dir(prefix: Path) -> Path:
+    """Strip an accidental trailing non-symlink /pfx so umu-run never creates pfx/pfx."""
+    p = Path(os.path.abspath(str(prefix)))
+    if p.name.lower() == "pfx" and not p.is_symlink() and p.parent != p:
+        if (p / "drive_c").is_dir() or (p.parent / "pfx" / "drive_c").is_dir():
+            return p.parent
+    return p
+
+
+def _parse_desktop_exec(exec_line: str) -> list:
+    """Unescape an XDG Desktop Entry Exec= line into argv tokens."""
+    if not exec_line:
+        return []
+    # Pass 1: general desktop-entry string unescaping for \\ -> \
+    # (keep literal \n \s etc. safe for paths; handle standard \\ \" \` \$)
+    buf = []
+    i = 0
+    while i < len(exec_line):
+        if exec_line[i] == "\\" and i + 1 < len(exec_line) and exec_line[i + 1] == "\\":
+            buf.append("\\")
+            i += 2
+        else:
+            buf.append(exec_line[i])
+            i += 1
+    s = "".join(buf)
+    # Pass 2: Exec= field tokenizing
+    tokens = []
+    i = 0
+    n = len(s)
+    while i < n:
+        while i < n and s[i].isspace():
+            i += 1
+        if i >= n:
+            break
+        cur = []
+        in_quote = False
+        while i < n:
+            ch = s[i]
+            if in_quote:
+                if ch == "\\" and i + 1 < n and s[i + 1] in ('"', "`", "$", "\\"):
+                    cur.append(s[i + 1])
+                    i += 2
+                elif ch == '"':
+                    in_quote = False
+                    i += 1
+                else:
+                    cur.append(ch)
+                    i += 1
+            else:
+                if ch == '"':
+                    in_quote = True
+                    i += 1
+                elif ch.isspace():
+                    break
+                else:
+                    cur.append(ch)
+                    i += 1
+        tok = "".join(cur).replace("%%", "%")
+        tokens.append(tok)
+    return tokens
+
+
+def _strip_double_wrapped_quotes(tok: str) -> str:
+    """Repair tokens produced by the old shlex.split(posix=False) + _exec_arg bug."""
+    if len(tok) >= 2 and tok[0] == '"' and tok[-1] == '"':
+        return tok[1:-1]
+    return tok
+
+
+def register_app(
+    prefix: Path,
+    name: str,
+    target_exe: Path,
+    args: str = "",
+    icon_src: Path = None,
+    icon_index: int = 0,
+    uninstall_cmd: str = "",
+    workdir: Path = None,
+    existing_desktop: Path = None,
+    app_id_override: str = "",
+    icon_value_override: str = "",
+    extra_args_list: list = None,
+) -> dict:
     ensure_dirs()
-    app_id_src = f"{prefix}|{target_exe}|{args}".encode("utf-8", errors="replace")
-    app_id = hashlib.sha256(app_id_src).hexdigest()[:12]
-    safe_slug = re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")[:32] or "winapp"
-    full_id = f"{safe_slug}-{app_id}"
+    prefix = _normalize_prefix_dir(prefix)
+    try:
+        if target_exe.exists():
+            target_exe = Path(os.path.realpath(str(target_exe)))
+    except OSError:
+        pass
+    work_dir = target_exe.parent
+    if workdir is not None:
+        try:
+            wd_real = Path(os.path.realpath(str(workdir)))
+            if wd_real.is_dir():
+                work_dir = wd_real
+        except OSError:
+            pass
+
+    clean_name = _desktop_value(name) or target_exe.stem or "Windows App"
+    if extra_args_list is not None:
+        arg_tokens = [str(a) for a in extra_args_list if str(a) != ""]
+    else:
+        arg_tokens = _split_windows_args(args)
+
+    if app_id_override:
+        full_id = app_id_override
+    else:
+        app_id_src = f"{prefix}|{target_exe}|{args}".encode("utf-8", errors="replace")
+        app_id = hashlib.sha256(app_id_src).hexdigest()[:12]
+        safe_slug = re.sub(r"[^a-z0-9]+", "-", clean_name.lower()).strip("-")[:32] or "winapp"
+        full_id = f"{safe_slug}-{app_id}"
 
     icon_base = ICONS_DIR / f"oyo-win-{full_id}"
     icon_file = None
-    if icon_src:
-        icon_file = extract_pe_icon(icon_src, icon_base, icon_index=icon_index)
-    if icon_file is None:
-        icon_file = extract_pe_icon(target_exe, icon_base, icon_index=0)
-    icon_value = str(icon_file) if icon_file else "application-x-ms-dos-executable"
+    if icon_value_override and icon_value_override != "application-x-ms-dos-executable" and Path(icon_value_override).is_file():
+        icon_file = Path(icon_value_override)
+    else:
+        if icon_src:
+            icon_file = extract_pe_icon(icon_src, icon_base, icon_index=icon_index)
+        if icon_file is None:
+            icon_file = extract_pe_icon(target_exe, icon_base, icon_index=0)
+    icon_value = str(icon_file) if icon_file else (icon_value_override or "application-x-ms-dos-executable")
 
     category = "Game;" if any(tok in str(target_exe).lower() for tok in ("/games/", "steamapps", "gog")) else "Utility;"
-    exec_parts = ["/usr/local/bin/ajaicore-run-exe", "--prefix", _exec_arg(str(prefix)), _exec_arg(str(target_exe))]
-    if args.strip():
-        try:
-            for tok in shlex.split(args, posix=False):
-                exec_parts.append(_exec_arg(tok))
-        except ValueError:
-            exec_parts.append(_exec_arg(args))
+    exec_parts = [
+        "/usr/local/bin/ajaicore-run-exe",
+        "--prefix", _exec_arg(str(prefix)),
+        "--workdir", _exec_arg(str(work_dir)),
+        _exec_arg(str(target_exe)),
+    ]
+    for tok in arg_tokens:
+        exec_parts.append(_exec_arg(tok))
     exec_line = _desktop_escape(" ".join(exec_parts))
+    uninstall_exec = _desktop_escape(f"/usr/local/bin/ajaicore-windows-apps uninstall --confirm-gui {_exec_arg(full_id)}")
 
-    desktop_path = APPS_DIR / f"oyo-win-{full_id}.desktop"
+    desktop_path = existing_desktop if existing_desktop else (APPS_DIR / f"oyo-win-{full_id}.desktop")
     desktop_text = (
         "[Desktop Entry]\n"
         "Type=Application\n"
         "Version=1.0\n"
-        f"Name={name}\n"
+        f"Name={clean_name}\n"
         "Comment=Windows program (AjaiCore Proton)\n"
         f"Exec={exec_line}\n"
-        f"Icon={icon_value}\n"
+        f"Path={_desktop_value(str(work_dir))}\n"
+        f"Icon={_desktop_value(icon_value)}\n"
         "Terminal=false\n"
         f"Categories={category}\n"
         "StartupNotify=true\n"
@@ -578,10 +832,12 @@ def register_app(prefix: Path, name: str, target_exe: Path, args: str = "", icon
         "X-OYO-Windows-App=true\n"
         f"X-OYO-App-Id={full_id}\n"
         f"X-OYO-Prefix={prefix}\n"
+        f"X-AjaiCore-WorkDir={work_dir}\n"
+        f"X-AjaiCore-Target={target_exe}\n"
         "\n"
         "[Desktop Action Uninstall]\n"
-        f"Name=Uninstall {name}\n"
-        f"Exec=/usr/local/bin/ajaicore-windows-apps uninstall --confirm-gui {_exec_arg(full_id)}\n"
+        f"Name=Uninstall {clean_name}\n"
+        f"Exec={uninstall_exec}\n"
         "Icon=edit-delete\n"
     )
     desktop_path.write_text(desktop_text, encoding="utf-8")
@@ -589,10 +845,12 @@ def register_app(prefix: Path, name: str, target_exe: Path, args: str = "", icon
 
     meta = {
         "id": full_id,
-        "name": name,
+        "name": clean_name,
         "prefix": str(prefix),
         "target_exe": str(target_exe),
-        "args": args,
+        "workdir": str(work_dir),
+        "args": args if extra_args_list is None else " ".join(arg_tokens),
+        "args_list": arg_tokens,
         "desktop_file": str(desktop_path),
         "icon_file": str(icon_file) if icon_file else "",
         "icon_value": icon_value,
@@ -603,14 +861,14 @@ def register_app(prefix: Path, name: str, target_exe: Path, args: str = "", icon
 
 
 def cmd_snapshot(args):
-    snap = collect_snapshot(Path(args.prefix))
+    snap = collect_snapshot(_normalize_prefix_dir(Path(args.prefix)))
     Path(args.out).parent.mkdir(parents=True, exist_ok=True)
     Path(args.out).write_text(json.dumps(snap, indent=2), encoding="utf-8")
     return 0
 
 
 def cmd_scan(args):
-    prefix = Path(args.prefix).resolve()
+    prefix = _normalize_prefix_dir(Path(args.prefix).resolve())
     pfx_dir = prefix_pfx_dir(prefix)
     before = {"lnks": [], "exes": []}
     if args.before and Path(args.before).is_file():
@@ -651,8 +909,10 @@ def cmd_scan(args):
         for mf in META_DIR.glob("*.json"):
             try:
                 m = json.loads(mf.read_text(encoding="utf-8"))
-                if m.get("prefix") == str(prefix):
-                    seen_targets.add(m.get("target_exe", "").lower())
+                if _normalize_prefix_dir(Path(m.get("prefix", ""))) == prefix:
+                    texe = m.get("target_exe", "")
+                    if texe:
+                        seen_targets.add(os.path.realpath(texe).lower())
             except Exception:
                 pass
 
@@ -660,18 +920,22 @@ def cmd_scan(args):
     for lnk in sorted(new_lnks):
         info = parse_lnk(lnk)
         name = re.sub(r"\s+", " ", info.get("name", lnk.stem)).strip()
-        raw_target = info.get("target", "")
+        raw_target = info.get("target") or info.get("exp_target") or info.get("rel_path") or ""
         raw_args = info.get("args", "")
         if is_blocked_entry(name, raw_target, raw_args):
             continue
-        target_path = resolve_windows_path(raw_target, pfx_dir, base_dir=lnk.parent)
+        target_path = resolve_lnk_target(info, lnk, pfx_dir)
         if not target_path or not target_path.is_file():
             continue
-        if str(target_path).lower() in seen_targets:
+        if os.path.realpath(str(target_path)).lower() in seen_targets:
             continue
+        # Re-check blocked status against the resolved real .exe filename as well
+        if is_blocked_entry(name, str(target_path), raw_args):
+            continue
+        work_dir = resolve_lnk_workdir(info, target_path, pfx_dir)
         icon_src = None
         if info.get("icon"):
-            cand = resolve_windows_path(info["icon"].split(",")[0], pfx_dir, base_dir=target_path.parent)
+            cand = resolve_windows_path(info["icon"].split(",")[0], pfx_dir, base_dir=work_dir)
             if cand and cand.is_file():
                 icon_src = cand
         meta = register_app(
@@ -682,9 +946,10 @@ def cmd_scan(args):
             icon_src=icon_src,
             icon_index=info.get("icon_index", 0),
             uninstall_cmd=find_uninstall_cmd(name),
+            workdir=work_dir,
         )
         added.append(meta)
-        seen_targets.add(str(target_path).lower())
+        seen_targets.add(os.path.realpath(str(target_path)).lower())
 
     # Fallback: new .exe inside Program Files / AppData/Local/Programs when no .lnk was created
     if not added:
@@ -705,7 +970,7 @@ def cmd_scan(args):
                 disp_name = stem
             if is_blocked_entry(disp_name, str(exe), ""):
                 continue
-            if str(exe).lower() in seen_targets:
+            if os.path.realpath(str(exe)).lower() in seen_targets:
                 continue
             meta = register_app(
                 prefix=prefix,
@@ -713,9 +978,10 @@ def cmd_scan(args):
                 target_exe=exe,
                 icon_src=exe,
                 uninstall_cmd=find_uninstall_cmd(disp_name),
+                workdir=exe.parent,
             )
             added.append(meta)
-            seen_targets.add(str(exe).lower())
+            seen_targets.add(os.path.realpath(str(exe)).lower())
 
     if added:
         refresh_desktop_caches()
@@ -830,6 +1096,237 @@ def cmd_uninstall(args):
     return 0
 
 
+def _parse_desktop_kv(desktop_path: Path) -> dict:
+    """Read keys from the [Desktop Entry] section of a .desktop file."""
+    out = {}
+    if not desktop_path or not desktop_path.is_file():
+        return out
+    in_main = False
+    try:
+        for line in desktop_path.read_text(encoding="utf-8", errors="replace").splitlines():
+            s = line.strip()
+            if s.startswith("[") and s.endswith("]"):
+                in_main = (s == "[Desktop Entry]")
+                continue
+            if in_main and "=" in line and not line.lstrip().startswith("#"):
+                k, v = line.split("=", 1)
+                out[k.strip()] = v.strip()
+    except OSError:
+        pass
+    return out
+
+
+def _find_matching_lnk(prefix: Path, app_name: str, target_exe: Path = None):
+    """Find a .lnk shortcut inside prefix matching app_name or target_exe."""
+    pfx_dir = prefix_pfx_dir(prefix)
+    name_low = (app_name or "").strip().lower()
+    exe_low = target_exe.name.lower() if target_exe else ""
+    best = None
+    for root in _shortcut_roots(pfx_dir):
+        for lnk in sorted(root.rglob("*")):
+            if not lnk.is_file() or lnk.suffix.lower() != ".lnk":
+                continue
+            info = parse_lnk(lnk)
+            lnk_name = re.sub(r"\s+", " ", info.get("name", lnk.stem)).strip().lower()
+            resolved = resolve_lnk_target(info, lnk, pfx_dir)
+            if not resolved or not resolved.is_file():
+                continue
+            if is_blocked_entry(info.get("name", lnk.stem), str(resolved), info.get("args", "")):
+                continue
+            if name_low and lnk_name == name_low:
+                return lnk, info, resolved
+            if exe_low and resolved.name.lower() == exe_low and best is None:
+                best = (lnk, info, resolved)
+    return best if best else (None, None, None)
+
+
+def _extract_exec_fields(exec_line: str):
+    """Extract (prefix, workdir, target_exe, extra_args) from an existing Exec= line."""
+    toks = _parse_desktop_exec(exec_line)
+    if not toks:
+        return "", "", "", []
+    i = 1  # skip launcher executable
+    prefix = ""
+    workdir = ""
+    target = ""
+    extra = []
+    while i < len(toks):
+        t = toks[i]
+        if t == "--prefix" and i + 1 < len(toks):
+            prefix = toks[i + 1]
+            i += 2
+        elif t == "--workdir" and i + 1 < len(toks):
+            workdir = toks[i + 1]
+            i += 2
+        elif t in ("--no-scan", "--scan"):
+            i += 1
+        elif t == "--":
+            i += 1
+            break
+        elif not target:
+            target = t
+            i += 1
+        else:
+            extra.append(t)
+            i += 1
+    while i < len(toks):
+        if not target:
+            target = toks[i]
+        else:
+            extra.append(toks[i])
+        i += 1
+    return prefix, workdir, target, extra
+
+
+def cmd_repair(args):
+    """Repair existing Windows app .desktop entries and metadata without reinstalling or deleting user data."""
+    if not META_DIR.is_dir() and not APPS_DIR.is_dir():
+        return 0
+
+    candidates = []  # list of (meta_dict_or_None, desktop_path)
+    seen_desktops = set()
+
+    if META_DIR.is_dir():
+        for mf in sorted(META_DIR.glob("*.json")):
+            try:
+                m = json.loads(mf.read_text(encoding="utf-8"))
+            except Exception:
+                continue
+            dp = Path(m.get("desktop_file", "")) if m.get("desktop_file") else (APPS_DIR / f"oyo-win-{m.get('id', '')}.desktop")
+            candidates.append((m, dp))
+            seen_desktops.add(str(dp))
+
+    if APPS_DIR.is_dir():
+        for pattern in ("oyo-win-*.desktop", "ajaicore-win-*.desktop"):
+            for dp in sorted(APPS_DIR.glob(pattern)):
+                if str(dp) not in seen_desktops:
+                    candidates.append((None, dp))
+                    seen_desktops.add(str(dp))
+
+    repaired = 0
+    for meta, dp in candidates:
+        kv = _parse_desktop_kv(dp)
+        if not meta and not kv:
+            continue
+        old_text = ""
+        if dp.is_file():
+            try:
+                old_text = dp.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                pass
+
+        ex_prefix, ex_workdir, ex_target, ex_args = _extract_exec_fields(kv.get("Exec", ""))
+
+        name = (meta.get("name") if meta else "") or kv.get("Name") or dp.stem
+        app_id = (meta.get("id") if meta else "") or kv.get("X-OYO-App-Id") or ""
+        raw_prefix = (meta.get("prefix") if meta else "") or kv.get("X-OYO-Prefix") or ex_prefix
+        raw_target = (meta.get("target_exe") if meta else "") or kv.get("X-AjaiCore-Target") or ex_target
+        raw_workdir = (meta.get("workdir") if meta else "") or kv.get("X-AjaiCore-WorkDir") or kv.get("Path") or ex_workdir
+        icon_val = (meta.get("icon_value") if meta else "") or kv.get("Icon") or ""
+        uninstall_cmd = meta.get("uninstall_cmd", "") if meta else ""
+
+        if not raw_prefix:
+            print(f"SKIP|no-prefix|{dp}")
+            continue
+
+        prefix = _normalize_prefix_dir(Path(raw_prefix))
+        target_path = Path(raw_target) if raw_target else None
+        if target_path and not target_path.is_file():
+            # Try resolving symlinked/pfx or case-insensitive path inside prefix
+            if prefix.is_dir():
+                alt = resolve_windows_path(str(target_path), prefix_pfx_dir(prefix))
+                if alt and alt.is_file():
+                    target_path = alt
+
+        lnk_info = None
+        if not target_path or not target_path.is_file():
+            _, lnk_info, lnk_target = _find_matching_lnk(prefix, name, target_path)
+            if lnk_target and lnk_target.is_file():
+                target_path = lnk_target
+
+        if not target_path or not target_path.is_file():
+            print(f"SKIP|missing-target|{dp}|{raw_target}")
+            continue
+
+        # Repair args: prefer clean args_list/raw args from .lnk if target matched; else strip old double-quotes.
+        if lnk_info and lnk_info.get("args"):
+            arg_list = _split_windows_args(lnk_info["args"])
+            raw_args_str = lnk_info["args"]
+        elif meta and isinstance(meta.get("args_list"), list):
+            arg_list = [_strip_double_wrapped_quotes(str(a)) for a in meta["args_list"] if str(a) != ""]
+            raw_args_str = meta.get("args", "")
+        elif meta and meta.get("args"):
+            arg_list = _split_windows_args(meta["args"])
+            raw_args_str = meta["args"]
+        else:
+            arg_list = [_strip_double_wrapped_quotes(a) for a in ex_args if a != ""]
+            raw_args_str = " ".join(arg_list)
+
+        # Also check if a .lnk exists for workdir/args when metadata lacked workdir
+        work_dir = None
+        if raw_workdir and Path(raw_workdir).is_dir():
+            work_dir = Path(raw_workdir)
+        elif lnk_info:
+            work_dir = resolve_lnk_workdir(lnk_info, target_path, prefix_pfx_dir(prefix))
+        else:
+            _, found_info, _ = _find_matching_lnk(prefix, name, target_path)
+            if found_info:
+                work_dir = resolve_lnk_workdir(found_info, target_path, prefix_pfx_dir(prefix))
+                if not arg_list and found_info.get("args"):
+                    arg_list = _split_windows_args(found_info["args"])
+                    raw_args_str = found_info["args"]
+        if work_dir is None or not work_dir.is_dir():
+            work_dir = target_path.parent
+
+        needs_write = (
+            not dp.is_file()
+            or "Path=" not in old_text
+            or "--workdir" not in kv.get("Exec", "")
+            or "/usr/local/bin/oyo-run-exe" in kv.get("Exec", "")
+            or '"\\"' in kv.get("Exec", "")
+            or "X-AjaiCore-WorkDir=" not in old_text
+            or (meta is not None and not meta.get("workdir"))
+        )
+        if not needs_write:
+            # Verify existing Exec= matches exact prefix and target after unescaping
+            try:
+                ex_real = os.path.realpath(ex_target) if ex_target else ""
+                tgt_real = os.path.realpath(str(target_path))
+                if ex_real != tgt_real or _normalize_prefix_dir(Path(ex_prefix)) != prefix or ex_args != arg_list:
+                    needs_write = True
+            except OSError:
+                needs_write = True
+
+        if not needs_write:
+            continue
+
+        if args.dry_run:
+            print(f"WOULD_REPAIR|{app_id or dp.stem}|{dp}|{prefix}|{work_dir}|{target_path}")
+            repaired += 1
+            continue
+
+        new_meta = register_app(
+            prefix=prefix,
+            name=name,
+            target_exe=target_path,
+            args=raw_args_str,
+            uninstall_cmd=uninstall_cmd,
+            workdir=work_dir,
+            existing_desktop=dp,
+            app_id_override=app_id,
+            icon_value_override=icon_val,
+            extra_args_list=arg_list,
+        )
+        repaired += 1
+        print(f"REPAIRED|{new_meta['id']}|{new_meta['desktop_file']}|{new_meta['prefix']}|{new_meta['workdir']}|{new_meta['target_exe']}")
+
+    if repaired and not args.dry_run:
+        refresh_desktop_caches()
+    if not args.quiet:
+        print(f"REPAIR_SUMMARY|repaired={repaired}")
+    return 0
+
+
 def cmd_gui(_args):
     import gi
     gi.require_version("Gtk", "3.0")
@@ -895,8 +1392,16 @@ def cmd_gui(_args):
             self.listbox.show_all()
 
         def _on_launch(self, _btn, app):
-            cmd = ["/usr/local/bin/ajaicore-run-exe", "--prefix", app["prefix"], app["target_exe"]]
-            subprocess.Popen(cmd, start_new_session=True)
+            cmd = ["/usr/local/bin/ajaicore-run-exe", "--prefix", app["prefix"]]
+            workdir = app.get("workdir") or str(Path(app["target_exe"]).parent)
+            if workdir and os.path.isdir(workdir):
+                cmd.extend(["--workdir", workdir])
+            cmd.append(app["target_exe"])
+            if isinstance(app.get("args_list"), list):
+                cmd.extend(str(a) for a in app["args_list"] if str(a) != "")
+            elif app.get("args"):
+                cmd.extend(_split_windows_args(app["args"]))
+            subprocess.Popen(cmd, cwd=workdir if (workdir and os.path.isdir(workdir)) else None, start_new_session=True)
 
         def _on_uninstall(self, _btn, app):
             subprocess.run(["/usr/local/bin/ajaicore-windows-apps", "uninstall", "--confirm-gui", app["id"]], check=False)
@@ -924,6 +1429,11 @@ def main():
     sp_scan.add_argument("--source-exe")
     sp_scan.add_argument("--quiet", action="store_true")
     sp_scan.set_defaults(func=cmd_scan)
+
+    sp_rep = sub.add_parser("repair", help="Repair existing Windows app .desktop entries in place without deleting user data")
+    sp_rep.add_argument("--quiet", action="store_true")
+    sp_rep.add_argument("--dry-run", action="store_true")
+    sp_rep.set_defaults(func=cmd_repair)
 
     sp_list = sub.add_parser("list", help="List registered Windows programs")
     sp_list.add_argument("--json", action="store_true")

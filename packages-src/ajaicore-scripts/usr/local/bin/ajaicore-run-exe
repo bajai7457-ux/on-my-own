@@ -1,9 +1,16 @@
 #!/usr/bin/env bash
 # AjaiCore — Direct Windows .exe launcher using umu-launcher (Proton)
 # Runs any clicked .exe from any folder or USB drive with an isolated per-exe prefix.
-# Supports --prefix <dir> so installed Windows apps launch in the exact prefix they were installed in,
-# and automatically registers newly installed programs in Applications with their name & icon.
+# Supports --prefix <dir> and --workdir <dir> so installed Windows apps launch in the
+# exact prefix and working directory they were installed with, and automatically registers
+# newly installed programs in Applications with their name & icon.
 set -uo pipefail
+
+# Guarantee /usr/local/bin is searchable even when launched from minimal GUI environments.
+case ":${PATH:-}:" in
+    *:/usr/local/bin:*) ;;
+    *) export PATH="/usr/local/bin:${PATH:-/usr/bin:/bin}" ;;
+esac
 
 APP_NAME="AjaiCore Proton Launcher"
 LOG_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/on-your-own/exe-launcher"
@@ -15,9 +22,43 @@ notify() {
     local urgency="$1"
     local title="$2"
     local body="$3"
-    if command -v notify-send >/dev/null 2>&1; then
-        notify-send -u "$urgency" -a "$APP_NAME" -i "on-your-own" "$title" "$body" || true
+    if [ "${OYO_NO_NOTIFY:-0}" = "1" ]; then
+        return 0
     fi
+    if command -v notify-send >/dev/null 2>&1; then
+        notify-send -u "$urgency" -a "$APP_NAME" -i "ajaicore" "$title" "$body" || true
+    fi
+}
+
+fail_with_log() {
+    local log_file="$1"
+    local title="$2"
+    local msg="$3"
+    local rc="${4:-1}"
+    mkdir -p "$LOG_DIR" 2>/dev/null || true
+    if [ -n "$log_file" ]; then
+        printf '[%s] ERROR: %s\n' "$(date -Is)" "$msg" >> "$log_file"
+    fi
+    echo "ERROR: $msg" >&2
+    if [ -n "$log_file" ]; then
+        notify "critical" "$title" "${msg}\nLog: ${log_file}"
+    else
+        notify "critical" "$title" "$msg"
+    fi
+    exit "$rc"
+}
+
+find_local_proton() {
+    [ -d "$COMPAT_DIR" ] || return 1
+    local cand=""
+    for pat in "UMU-Proton*" "GE-Proton*" "Proton*"; do
+        cand="$(ls -1dt "$COMPAT_DIR"/$pat 2>/dev/null | head -n 1 || true)"
+        if [ -n "$cand" ] && [ -f "$cand/toolmanifest.vdf" ]; then
+            printf '%s\n' "$cand"
+            return 0
+        fi
+    done
+    return 1
 }
 
 # Requirement 5: Never run Windows .exe files as root.
@@ -29,17 +70,24 @@ if [ "$(id -u)" -eq 0 ]; then
 fi
 
 CUSTOM_PREFIX=""
+CUSTOM_WORKDIR=""
 DO_SCAN=1
 while [ $# -gt 0 ]; do
     case "$1" in
         --prefix)
             if [ $# -lt 2 ]; then
-                echo "ERROR: --prefix requires a directory argument." >&2
-                exit 1
+                fail_with_log "" "$APP_NAME" "--prefix requires a directory argument." 1
             fi
             CUSTOM_PREFIX="$2"
             # When launching an already-installed app by explicit prefix, skip post-run installer scan.
             DO_SCAN=0
+            shift 2
+            ;;
+        --workdir)
+            if [ $# -lt 2 ]; then
+                fail_with_log "" "$APP_NAME" "--workdir requires a directory argument." 1
+            fi
+            CUSTOM_WORKDIR="$2"
             shift 2
             ;;
         --no-scan)
@@ -63,10 +111,8 @@ done
 mkdir -p "$LOG_DIR" "$PREFIX_ROOT"
 
 if [ $# -lt 1 ] || [ -z "${1:-}" ]; then
-    MSG="No .exe file path was provided."
-    echo "ERROR: $MSG" >&2
-    notify "critical" "$APP_NAME" "$MSG"
-    exit 1
+    LOG_FILE="${LOG_DIR}/no-file-$(date +%Y%m%d-%H%M%S).log"
+    fail_with_log "$LOG_FILE" "$APP_NAME" "No .exe file path was provided." 1
 fi
 
 # Handle any folder, USB mount, or path with spaces/special chars.
@@ -79,14 +125,10 @@ fi
 
 if [ ! -f "$EXE_PATH" ]; then
     LOG_FILE="${LOG_DIR}/missing-$(date +%Y%m%d-%H%M%S).log"
-    MSG="File not found: $EXE_PATH"
-    printf '[%s] ERROR: %s\n' "$(date -Is)" "$MSG" > "$LOG_FILE"
-    echo "ERROR: $MSG" >&2
-    notify "critical" "Failed to launch Windows program" "${MSG}\nLog: ${LOG_FILE}"
-    exit 1
+    fail_with_log "$LOG_FILE" "Failed to launch Windows program" "File not found: $EXE_PATH" 1
 fi
 
-# Run from the .exe's own folder so it can find sibling files/DLLs.
+# Run from the requested working directory or the .exe's own folder so it can find sibling files/DLLs.
 EXE_DIR="$(dirname -- "$EXE_PATH")"
 EXE_FILE="$(basename -- "$EXE_PATH")"
 STEM="${EXE_FILE%.*}"
@@ -96,40 +138,75 @@ SAFE_NAME="$(printf '%s' "$STEM" | tr '[:upper:]' '[:lower:]' | sed -E 's/[^a-z0
 [ -z "$SAFE_NAME" ] && SAFE_NAME="app"
 PATH_HASH="$(printf '%s' "$EXE_PATH" | sha256sum | cut -c1-12)"
 
+STAMP="$(date +%Y%m%d-%H%M%S)"
+LOG_FILE="${LOG_DIR}/${SAFE_NAME}-${PATH_HASH}-${STAMP}.log"
+
 if [ -n "$CUSTOM_PREFIX" ]; then
     PREFIX_DIR="$CUSTOM_PREFIX"
+    # Normalize accidental trailing /pfx so umu-run never creates a nested empty pfx/pfx.
+    if [ "$(basename -- "$PREFIX_DIR")" = "pfx" ] && [ -d "$PREFIX_DIR" ] && [ ! -L "$PREFIX_DIR" ]; then
+        PARENT_PFX="$(dirname -- "$PREFIX_DIR")"
+        if [ -d "$PARENT_PFX/pfx/drive_c" ] || [ -d "$PREFIX_DIR/drive_c" ]; then
+            echo "INFO: Normalized --prefix from $PREFIX_DIR to $PARENT_PFX" >> "$LOG_FILE"
+            PREFIX_DIR="$PARENT_PFX"
+        fi
+    fi
 else
     PREFIX_DIR="${PREFIX_ROOT}/${SAFE_NAME}-${PATH_HASH}"
 fi
-mkdir -p "$PREFIX_DIR"
 
-STAMP="$(date +%Y%m%d-%H%M%S)"
-LOG_FILE="${LOG_DIR}/${SAFE_NAME}-${PATH_HASH}-${STAMP}.log"
+if [ -e "$PREFIX_DIR" ] && [ ! -d "$PREFIX_DIR" ]; then
+    fail_with_log "$LOG_FILE" "Failed to launch $EXE_FILE" "Proton prefix path is not a directory: $PREFIX_DIR" 1
+fi
+if ! mkdir -p "$PREFIX_DIR" 2>/dev/null; then
+    fail_with_log "$LOG_FILE" "Failed to launch $EXE_FILE" "Cannot create Proton prefix directory: $PREFIX_DIR" 1
+fi
+
+WORK_DIR="$EXE_DIR"
+if [ -n "$CUSTOM_WORKDIR" ]; then
+    if [ -d "$CUSTOM_WORKDIR" ]; then
+        WORK_DIR="$CUSTOM_WORKDIR"
+    else
+        echo "WARN: Requested working directory missing ($CUSTOM_WORKDIR); falling back to $EXE_DIR" >> "$LOG_FILE"
+    fi
+fi
+
+# Export isolated per-exe prefix and umu defaults (no Steam client required).
+export WINEPREFIX="$PREFIX_DIR"
+export GAMEID="${OYO_GAMEID:-umu-default}"
+
+# Resolve PROTONPATH: explicit env -> saved per-prefix Proton -> default (with offline fallback on retry).
+SAVED_PROTON_FILE="${PREFIX_DIR}/.ajaicore-proton-path"
+if [ -n "${OYO_PROTONPATH:-}" ]; then
+    export PROTONPATH="$OYO_PROTONPATH"
+elif [ -z "${PROTONPATH:-}" ] && [ -f "$SAVED_PROTON_FILE" ]; then
+    CAND_PFX="$(tr -d '\r\n' < "$SAVED_PROTON_FILE" 2>/dev/null || true)"
+    if [ -n "$CAND_PFX" ] && [ -d "$CAND_PFX" ] && [ -f "$CAND_PFX/toolmanifest.vdf" ]; then
+        export PROTONPATH="$CAND_PFX"
+    fi
+fi
 
 {
     echo "=== AjaiCore Proton Launcher ==="
     echo "Timestamp : $(date -Is)"
     echo "User      : $(id -un) (uid=$(id -u))"
+    echo "PATH      : $PATH"
     echo "Executable: $EXE_PATH"
-    echo "WorkDir   : $EXE_DIR"
+    echo "RawPath   : $RAW_PATH"
+    echo "WorkDir   : $WORK_DIR"
     echo "Prefix    : $PREFIX_DIR"
     echo "CustomPfx : ${CUSTOM_PREFIX:-no}"
+    echo "ProtonPath: ${PROTONPATH:-auto}"
     echo "ExtraArgs : $*"
     echo "==================================="
 } >> "$LOG_FILE"
 
-if ! cd -- "$EXE_DIR"; then
-    MSG="Cannot access folder: $EXE_DIR"
-    echo "ERROR: $MSG" >> "$LOG_FILE"
-    notify "critical" "Failed to launch $EXE_FILE" "${MSG}\nLog: ${LOG_FILE}"
-    exit 1
+if ! cd -- "$WORK_DIR"; then
+    fail_with_log "$LOG_FILE" "Failed to launch $EXE_FILE" "Cannot access folder: $WORK_DIR" 1
 fi
 
 if ! command -v umu-run >/dev/null 2>&1; then
-    MSG="umu-run is not installed or not in PATH."
-    echo "ERROR: $MSG" >> "$LOG_FILE"
-    notify "critical" "Failed to launch $EXE_FILE" "${MSG}\nLog: ${LOG_FILE}"
-    exit 1
+    fail_with_log "$LOG_FILE" "Failed to launch $EXE_FILE" "umu-run is not installed or not in PATH." 1
 fi
 
 # Notify user on first-run download of Steam Linux Runtime / Proton.
@@ -145,23 +222,20 @@ if [ "$FIRST_RUN" -eq 1 ]; then
     echo "INFO: First-run runtime/Proton preparation detected." >> "$LOG_FILE"
 fi
 
-# Export isolated per-exe prefix and umu defaults (no Steam client required).
-export WINEPREFIX="$PREFIX_DIR"
-export GAMEID="${OYO_GAMEID:-umu-default}"
-if [ -n "${OYO_PROTONPATH:-}" ]; then
-    export PROTONPATH="$OYO_PROTONPATH"
-fi
-
 # Support automated verification without downloading Proton in CI/headless tests.
 if [ "${OYO_DRY_RUN:-0}" = "1" ]; then
     {
         echo "DRY_RUN=1"
         echo "PWD=$(pwd)"
+        echo "EXE_PATH=$EXE_PATH"
+        echo "WORK_DIR=$WORK_DIR"
         echo "WINEPREFIX=$WINEPREFIX"
+        echo "PROTONPATH=${PROTONPATH:-auto}"
         echo "GAMEID=$GAMEID"
         echo "FIRST_RUN=$FIRST_RUN"
         echo "LOG_FILE=$LOG_FILE"
         echo "DO_SCAN=$DO_SCAN"
+        echo "EXTRA_ARGS=$*"
     } | tee -a "$LOG_FILE"
     exit 0
 fi
@@ -176,20 +250,52 @@ if [ "$DO_SCAN" -eq 1 ] && [ -x /usr/local/bin/ajaicore-windows-apps ]; then
 fi
 
 # Launch the Windows executable directly with umu-run.
+check_umu_failed() {
+    local rc="$1"
+    if [ "$rc" -ne 0 ]; then
+        return 1
+    fi
+    # umu-launcher 1.4.4 can print FileNotFoundError / Traceback (e.g. empty PROTONPATH or
+    # GitHub API rate-limit/offline failure) and still exit 0; catch that explicitly.
+    if grep -qE "^(ERROR: Environment variable not set|FileNotFoundError: Environment variable not set|FileNotFoundError: PROTONPATH|urllib\.error\.|requests\.exceptions\.)" "$LOG_FILE" 2>/dev/null; then
+        return 1
+    fi
+    return 0
+}
+
 umu-run "$EXE_PATH" "$@" >> "$LOG_FILE" 2>&1
 RC=$?
-
-# umu-launcher 1.4.4 can print FileNotFoundError (e.g., empty PROTONPATH / GitHub API failure)
-# and still exit 0; detect that explicitly so failures are never silent.
-if [ "$RC" -eq 0 ] && grep -qE "^(ERROR: Environment variable not set|FileNotFoundError: Environment variable not set)" "$LOG_FILE" 2>/dev/null; then
-    RC=1
+if ! check_umu_failed "$RC"; then
+    [ "$RC" -eq 0 ] && RC=1
+    # If PROTONPATH was auto/empty and a local Proton already exists, retry once with it
+    # so installed Windows apps keep opening even offline or during GitHub API rate limits.
+    if [ -z "${PROTONPATH:-}" ]; then
+        LOCAL_PROTON="$(find_local_proton || true)"
+        if [ -n "$LOCAL_PROTON" ]; then
+            echo "INFO: Retrying with locally installed Proton: $LOCAL_PROTON" >> "$LOG_FILE"
+            export PROTONPATH="$LOCAL_PROTON"
+            umu-run "$EXE_PATH" "$@" >> "$LOG_FILE" 2>&1
+            RC=$?
+            if ! check_umu_failed "$RC"; then
+                [ "$RC" -eq 0 ] && RC=1
+            fi
+        fi
+    fi
 fi
 
 if [ "$RC" -ne 0 ]; then
     [ -n "$SNAP_FILE" ] && rm -f "$SNAP_FILE"
-    echo "ERROR: umu-run exited with status $RC" >> "$LOG_FILE"
-    notify "critical" "Could not start $EXE_FILE (code $RC)" "See log for details:\n${LOG_FILE}"
-    exit "$RC"
+    fail_with_log "$LOG_FILE" "Could not start $EXE_FILE (code $RC)" "See log for details." "$RC"
+fi
+
+# Persist the resolved Proton directory for reliable future launches from Applications.
+if [ -n "${PROTONPATH:-}" ] && [ -d "$PROTONPATH" ] && [ -f "$PROTONPATH/toolmanifest.vdf" ]; then
+    printf '%s\n' "$PROTONPATH" > "$SAVED_PROTON_FILE" 2>/dev/null || true
+elif [ ! -f "$SAVED_PROTON_FILE" ]; then
+    LOCAL_PROTON="$(find_local_proton || true)"
+    if [ -n "$LOCAL_PROTON" ]; then
+        printf '%s\n' "$LOCAL_PROTON" > "$SAVED_PROTON_FILE" 2>/dev/null || true
+    fi
 fi
 
 # After a successful run/install, register newly installed Windows apps (name + icon) in Applications.
