@@ -1,0 +1,100 @@
+name: Publish AjaiCore v1.7 GitHub Release
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  actions: read
+
+jobs:
+  publish-v17:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Download verified candidate ISO and demo video artifacts
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          mkdir -p /tmp/v17-release/iso /tmp/v17-release/video
+          echo "Downloading ajaicore-170-candidate-iso from run 51984514844..."
+          gh run download 51984514844 -R "$REPO" -n ajaicore-170-candidate-iso -D /tmp/v17-release/iso
+          echo "Downloading ajaicore-1.7-demo-1080p30 from run 51988012009..."
+          gh run download 51988012009 -R "$REPO" -n ajaicore-1.7-demo-1080p30 -D /tmp/v17-release/video
+          ls -lh /tmp/v17-release/iso/ /tmp/v17-release/video/
+
+      - name: Verify ISO SHA-256 and video file
+        run: |
+          EXPECTED="1ba561178036c8362c053a2565883da0a9303ffded5cbe905e612ba0998f562c"
+          echo "Checking ajaicore-1.7-amd64.iso.sha256..."
+          cat /tmp/v17-release/iso/ajaicore-1.7-amd64.iso.sha256
+          ACTUAL="$(cat /tmp/v17-release/iso/ajaicore-1.7-amd64.iso.part-* | sha256sum | awk '{print $1}')"
+          echo "Expected: $EXPECTED"
+          echo "Actual:   $ACTUAL"
+          if [ "$ACTUAL" != "$EXPECTED" ]; then
+            echo "E: SHA-256 mismatch!" >&2
+            exit 1
+          fi
+          VIDEO="$(find /tmp/v17-release/video -name '*.mp4' -print -quit)"
+          if [ -z "$VIDEO" ] || [ ! -s "$VIDEO" ]; then
+            echo "E: Missing or empty MP4 demo video!" >&2
+            exit 1
+          fi
+          cp -f "$VIDEO" /tmp/v17-release/ajaicore-1.7-demo-1080p30.mp4
+          echo "Verified video: $(ls -lh /tmp/v17-release/ajaicore-1.7-demo-1080p30.mp4)"
+
+      - name: Create public GitHub Release v1.7 and upload assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          cat <<'EOF' > /tmp/v17-release/notes.md
+          # AjaiCore Linux v1.7 (Debian Testing / forky, amd64)
+
+          **On Your Own** is now **AjaiCore**. Existing installs upgrade seamlessly without losing files, settings, or Proton prefixes.
+
+          ## What's New
+          - Full **AjaiCore** rebrand across GRUB/ISOLINUX boot menus & splashes, Plymouth loading screen, login screen, Calamares installer, Welcome and Switch Desktop apps, `/etc/os-release` (`ID=ajaicore`, `ID_LIKE=debian`), default live/install hostname (`ajaicore`), wallpaper watermark, ISO filename (`ajaicore-1.7-amd64.iso`), volume label (`AJAICORE_1_7`), and README.
+          - Renamed Debian packages (`ajaicore-archive-keyring`, `ajaicore-scripts`, `ajaicore-settings`, `ajaicore-branding`, `ajaicore-meta`) with **transitional `on-your-own-*` packages** and backward-compatible `oyo-*` command symlinks.
+          - Same GitHub repository, APT URL (`https://bajai7457-ux.github.io/on-my-own/`), and GPG signing key.
+          - Includes all **Switch Desktop** fixes (`COSMIC`, `GNOME`, `KDE Plasma`, `XFCE`, `Cinnamon`, matching login manager, LightDM Aqua Waves + user list, backups, profile isolation, and `sudo ajaicore-manage-desktop rescue-cosmic` working under Debian `forky` `sudo` `secure_path`).
+          - Offline UEFI/BIOS bootloader repository (`/oyo-apt`, 54 packages) included; live SquashFS is `3.907 GiB` (`95.7 MiB` under the 4 GiB FAT32 limit).
+
+          ## Upgrading From On Your Own (`v1.6.x`)
+          ```bash
+          sudo apt update && sudo apt full-upgrade
+          ```
+          Your personal files, custom hostname, desktop settings, and Proton prefixes (`~/.local/share/oyo-exe-prefixes/`) are preserved.
+
+          ## Checksums & Verification
+          - ISO: `ajaicore-1.7-amd64.iso` (split into `<2 GiB` `.part-XX` files for GitHub Releases)
+          - SHA-256: `1ba561178036c8362c053a2565883da0a9303ffded5cbe905e612ba0998f562c`
+          - Recombine on Linux/macOS: `cat ajaicore-1.7-amd64.iso.part-* > ajaicore-1.7-amd64.iso && sha256sum -c ajaicore-1.7-amd64.iso.sha256`
+          - Demo Video: `ajaicore-1.7-demo-1080p30.mp4` (`1920x1080`, `30 fps`, H.264, `3m56.6s`)
+
+          ## Known Issues (Honest List)
+          1. **Real hardware tests pending:** Gaming tests (Vulkan 64/32, Steam login, native + DX11/DX12 games, controller/GameMode/MangoHud), battery `0%` diagnosis, VLC DRI3 check, and desktop switching on real Acer hardware are `NOT TESTED`.
+          2. **Offline BIOS & Secure Boot:** Not re-tested specifically on `ajaicore-1.7-amd64.iso` (UEFI offline install passed).
+          3. **Existing Windows app GUI click after upgrade:** Fresh `.exe` execution under Proton passed, and old `7-Zip` prefix/shortcut stayed intact; headless CLI `7z.exe i` returned `RC=247` and GUI launch from Applications menu has not been re-clicked after upgrade.
+          4. **Demo video gaps:** In `ajaicore-1.7-demo-1080p30.mp4`, Brave, Files, and Settings closed/timed out quickly in the automated script, and the Plymouth transition frame was captured between screens.
+          5. **Brave Browser redistribution:** Please review Brave's Terms of Use (`https://brave.com/terms-of-use/`) when redistributing ISOs publicly.
+          6. **Cinnamon in VMs:** Shows a harmless `"running without video hardware acceleration"` notification under QEMU `virtio-vga` (real Intel/AMD GPUs have acceleration).
+
+          ## Verification Runs
+          - Candidate ISO & Offline UEFI Install: https://github.com/bajai7457-ux/on-my-own/actions/runs/51984514844
+          - Upgrade (`v1.6.0` -> `1.7.0-2`), Proton & Switch Desktop: https://github.com/bajai7457-ux/on-my-own/actions/runs/51972056766
+          - Real 1080p30 Demo Recording: https://github.com/bajai7457-ux/on-my-own/actions/runs/51988012009
+          - Signed APT Repository (`1.7.0-2`): https://github.com/bajai7457-ux/on-my-own/actions/runs/52058599356
+          EOF
+
+          gh release create v1.7 \
+            -R "$REPO" \
+            --verify-tag \
+            --latest \
+            --title "AjaiCore Linux v1.7 (amd64)" \
+            --notes-file /tmp/v17-release/notes.md \
+            /tmp/v17-release/iso/ajaicore-1.7-amd64.iso.part-* \
+            /tmp/v17-release/iso/ajaicore-1.7-amd64.iso.sha256 \
+            /tmp/v17-release/ajaicore-1.7-demo-1080p30.mp4
