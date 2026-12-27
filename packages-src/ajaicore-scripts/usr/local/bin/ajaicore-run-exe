@@ -61,6 +61,49 @@ find_local_proton() {
     return 1
 }
 
+find_ge_proton() {
+    [ -d "$COMPAT_DIR" ] || return 1
+    local cand=""
+    cand="$(ls -1dt "$COMPAT_DIR"/GE-Proton* 2>/dev/null | head -n 1 || true)"
+    if [ -n "$cand" ] && [ -f "$cand/toolmanifest.vdf" ]; then
+        printf '%s\n' "$cand"
+        return 0
+    fi
+    return 1
+}
+
+resolve_proton_spec() {
+    local spec="$1"
+    case "$spec" in
+        ""|auto|default)
+            return 1
+            ;;
+        GE-Proton|ge-proton|ge)
+            local found=""
+            found="$(find_ge_proton || true)"
+            if [ -n "$found" ]; then
+                printf '%s\n' "$found"
+            else
+                # Let official umu-launcher fetch GE-Proton from upstream (never third-party DLL sites).
+                printf 'GE-Proton\n'
+            fi
+            return 0
+            ;;
+        *)
+            if [ -d "$spec" ] && [ -f "$spec/toolmanifest.vdf" ]; then
+                printf '%s\n' "$spec"
+                return 0
+            elif [ -d "$COMPAT_DIR/$spec" ] && [ -f "$COMPAT_DIR/$spec/toolmanifest.vdf" ]; then
+                printf '%s\n' "$COMPAT_DIR/$spec"
+                return 0
+            else
+                printf '%s\n' "$spec"
+                return 0
+            fi
+            ;;
+    esac
+}
+
 # Requirement 5: Never run Windows .exe files as root.
 if [ "$(id -u)" -eq 0 ]; then
     MSG="Refusing to run a Windows .exe as root. Log in as a normal user first."
@@ -71,6 +114,7 @@ fi
 
 CUSTOM_PREFIX=""
 CUSTOM_WORKDIR=""
+CUSTOM_PROTON=""
 DO_SCAN=1
 while [ $# -gt 0 ]; do
     case "$1" in
@@ -88,6 +132,13 @@ while [ $# -gt 0 ]; do
                 fail_with_log "" "$APP_NAME" "--workdir requires a directory argument." 1
             fi
             CUSTOM_WORKDIR="$2"
+            shift 2
+            ;;
+        --proton)
+            if [ $# -lt 2 ]; then
+                fail_with_log "" "$APP_NAME" "--proton requires a version or path argument." 1
+            fi
+            CUSTOM_PROTON="$2"
             shift 2
             ;;
         --no-scan)
@@ -178,14 +229,36 @@ fi
 export WINEPREFIX="$PREFIX_DIR"
 export GAMEID="${OYO_GAMEID:-umu-default}"
 
-# Resolve PROTONPATH: explicit env -> saved per-prefix Proton -> default (with offline fallback on retry).
+# Resolve PROTONPATH: explicit env -> --proton flag -> saved per-prefix Proton -> auto.
 SAVED_PROTON_FILE="${PREFIX_DIR}/.ajaicore-proton-path"
+PREV_PROTON_SPEC=""
+if [ -f "$SAVED_PROTON_FILE" ]; then
+    PREV_PROTON_SPEC="$(tr -d '\r\n' < "$SAVED_PROTON_FILE" 2>/dev/null || true)"
+fi
+REQUESTED_PROTON="${CUSTOM_PROTON:-}"
 if [ -n "${OYO_PROTONPATH:-}" ]; then
     export PROTONPATH="$OYO_PROTONPATH"
-elif [ -z "${PROTONPATH:-}" ] && [ -f "$SAVED_PROTON_FILE" ]; then
-    CAND_PFX="$(tr -d '\r\n' < "$SAVED_PROTON_FILE" 2>/dev/null || true)"
-    if [ -n "$CAND_PFX" ] && [ -d "$CAND_PFX" ] && [ -f "$CAND_PFX/toolmanifest.vdf" ]; then
-        export PROTONPATH="$CAND_PFX"
+elif [ -n "$REQUESTED_PROTON" ]; then
+    RESOLVED_PROTON="$(resolve_proton_spec "$REQUESTED_PROTON" || true)"
+    if [ -n "$RESOLVED_PROTON" ]; then
+        export PROTONPATH="$RESOLVED_PROTON"
+    else
+        unset PROTONPATH || true
+    fi
+elif [ -z "${PROTONPATH:-}" ] && [ -n "$PREV_PROTON_SPEC" ]; then
+    RESOLVED_PROTON="$(resolve_proton_spec "$PREV_PROTON_SPEC" || true)"
+    if [ -n "$RESOLVED_PROTON" ]; then
+        export PROTONPATH="$RESOLVED_PROTON"
+    fi
+fi
+
+# Back up the prefix before switching it to a different Proton version.
+if [ -n "${PROTONPATH:-}" ] && [ -n "$PREV_PROTON_SPEC" ] && [ "$PREV_PROTON_SPEC" != "$PROTONPATH" ] && [ "${OYO_DRY_RUN:-0}" != "1" ]; then
+    if [ -d "$PREFIX_DIR/drive_c" ] && [ -x /usr/local/bin/ajaicore-windows-apps ]; then
+        if [ "${PREV_PROTON_SPEC#*/}" != "${PROTONPATH#*/}" ] || [ "$(basename -- "$PREV_PROTON_SPEC")" != "$(basename -- "$PROTONPATH")" ]; then
+            echo "INFO: Proton changed ($PREV_PROTON_SPEC -> $PROTONPATH); backing up prefix first..." >> "$LOG_FILE"
+            /usr/local/bin/ajaicore-windows-apps backup-prefix "$PREFIX_DIR" --reason "proton-change" >> "$LOG_FILE" 2>&1 || true
+        fi
     fi
 fi
 
@@ -266,14 +339,33 @@ check_umu_failed() {
     return 0
 }
 
+extract_missing_dll() {
+    local log_file="$1"
+    [ -f "$log_file" ] || return 0
+    local line=""
+    local dll=""
+    line="$(grep -iE "import_dll Library [^ ]+|Library [^ ]+ not found|Module [^ ]+ not found|cannot load [^ ]+\.dll" "$log_file" 2>/dev/null | tail -n 1 || true)"
+    if [ -n "$line" ]; then
+        dll="$(printf '%s' "$line" | grep -oiE '[A-Za-z0-9_.-]+\.dll' | head -n 1 || true)"
+    fi
+    if [ -z "$dll" ]; then
+        dll="$(grep -ioE '[A-Za-z0-9_.-]+\.dll[^a-zA-Z0-9]*not found' "$log_file" 2>/dev/null | tail -n 1 | grep -oiE '[A-Za-z0-9_.-]+\.dll' | head -n 1 || true)"
+    fi
+    printf '%s' "$dll"
+}
+
 explain_exit_reason() {
     local rc="$1"
     local log_file="$2"
     local missing_dll=""
     if [ -f "$log_file" ]; then
-        missing_dll="$(grep -oE "Library [^ ]+ not found|import_dll Library [^ ]+|Module [^ ]+ not found" "$log_file" 2>/dev/null | tail -n 1 || true)"
+        missing_dll="$(extract_missing_dll "$log_file")"
         if [ -n "$missing_dll" ]; then
-            printf 'Missing Windows runtime/DLL: %s' "$missing_dll"
+            if grep -qi "c0000135" "$log_file" 2>/dev/null; then
+                printf 'Missing DLL: %s (status c0000135). Try switching this app to GE-Proton.' "$missing_dll"
+            else
+                printf 'Missing DLL: %s (code %s). Try switching this app to GE-Proton.' "$missing_dll" "$rc"
+            fi
             return 0
         fi
         if grep -qE "urllib\.error\.|requests\.exceptions\.|ConnectionError|Temporary failure in name resolution" "$log_file" 2>/dev/null; then
@@ -287,7 +379,7 @@ explain_exit_reason() {
     fi
     case "$rc" in
         53)
-            printf 'Exit code 53: missing DLL/runtime library or invalid Windows path/argument.'
+            printf 'Exit code 53 (status c0000135): missing DLL/runtime library or invalid Windows path/argument. Try GE-Proton.'
             ;;
         127)
             printf 'Exit code 127: required launcher or runtime component was not found.'
@@ -328,12 +420,42 @@ fi
 
 if [ "$RC" -ne 0 ]; then
     [ -n "$SNAP_FILE" ] && rm -f "$SNAP_FILE"
+    MISSING_DLL="$(extract_missing_dll "$LOG_FILE")"
     REASON="$(explain_exit_reason "$RC" "$LOG_FILE")"
-    fail_with_log "$LOG_FILE" "Could not start $EXE_FILE (code $RC)" "$REASON" "$RC"
+    printf '[%s] ERROR: %s\n' "$(date -Is)" "$REASON" >> "$LOG_FILE"
+    echo "ERROR: $REASON" >&2
+
+    # If a missing DLL (or c0000135 / exit 53) occurred and we aren't already on GE-Proton,
+    # notify clearly and offer to back up the prefix and retry with GE-Proton.
+    IS_GE=0
+    case "${PROTONPATH:-}" in
+        *GE-Proton*|*ge-proton*) IS_GE=1 ;;
+    esac
+    OFFER_GE=0
+    if [ "$IS_GE" -eq 0 ] && { [ -n "$MISSING_DLL" ] || [ "$RC" -eq 53 ] || grep -qi "c0000135" "$LOG_FILE" 2>/dev/null; }; then
+        OFFER_GE=1
+    fi
+
+    if [ "$OFFER_GE" -eq 1 ] && [ "${OYO_NO_PROMPT:-0}" != "1" ] && { [ -n "${DISPLAY:-}" ] || [ -n "${WAYLAND_DISPLAY:-}" ]; } && [ -x /usr/local/bin/ajaicore-windows-apps ]; then
+        notify "critical" "Could not start $EXE_FILE (code $RC)" "${REASON}\nLog: ${LOG_FILE}"
+        if /usr/local/bin/ajaicore-windows-apps offer-ge-proton \
+            --exe "$EXE_PATH" \
+            --prefix "$PREFIX_DIR" \
+            --workdir "$WORK_DIR" \
+            --dll "${MISSING_DLL:-}" \
+            --log "$LOG_FILE"; then
+            echo "INFO: User chose to retry with GE-Proton (prefix backed up)." >> "$LOG_FILE"
+            exec /usr/local/bin/ajaicore-run-exe --prefix "$PREFIX_DIR" --workdir "$WORK_DIR" --proton "GE-Proton" --no-scan "$EXE_PATH" "$@"
+        fi
+        exit "$RC"
+    fi
+
+    notify "critical" "Could not start $EXE_FILE (code $RC)" "${REASON}\nLog: ${LOG_FILE}"
+    exit "$RC"
 fi
 
 # Persist the resolved Proton directory for reliable future launches from Applications.
-if [ -n "${PROTONPATH:-}" ] && [ -d "$PROTONPATH" ] && [ -f "$PROTONPATH/toolmanifest.vdf" ]; then
+if [ -n "${PROTONPATH:-}" ] && { [ -d "$PROTONPATH" ] && [ -f "$PROTONPATH/toolmanifest.vdf" ] || [ "$PROTONPATH" = "GE-Proton" ]; }; then
     printf '%s\n' "$PROTONPATH" > "$SAVED_PROTON_FILE" 2>/dev/null || true
 elif [ ! -f "$SAVED_PROTON_FILE" ]; then
     LOCAL_PROTON="$(find_local_proton || true)"
