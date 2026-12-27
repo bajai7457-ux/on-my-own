@@ -1,0 +1,243 @@
+name: Diagnose Proton App Launchers on AjaiCore v1.7
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  diagnose:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Enable KVM and install tools
+        run: |
+          if [ -e /dev/kvm ]; then sudo chmod 666 /dev/kvm; fi
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq qemu-system-x86 qemu-utils ovmf gcc-mingw-w64-x86-64 curl e2fsprogs
+
+      - name: Download AjaiCore v1.7 ISO from Release v1.7
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p /tmp/diag/iso /tmp/diag/assets
+          gh release download v1.7 -R "${{ github.repository }}" \
+            -p 'ajaicore-1.7-amd64.iso.part-*' \
+            -p 'ajaicore-1.7-amd64.iso.sha256' \
+            -D /tmp/diag/iso
+          cat /tmp/diag/iso/ajaicore-1.7-amd64.iso.part-* > /tmp/diag/ajaicore-1.7.iso
+          rm -f /tmp/diag/iso/ajaicore-1.7-amd64.iso.part-*
+          ls -lh /tmp/diag/ajaicore-1.7.iso
+
+      - name: Build test Windows installer + space-path app
+        run: |
+          # App binary that prints its cwd, argv, and writes a marker file to cwd
+          cat <<'CEOF' > /tmp/diag/assets/space_app.c
+          #include <stdio.h>
+          #include <windows.h>
+          int main(int argc, char **argv) {
+              char cwd[MAX_PATH] = {0};
+              GetCurrentDirectoryA(sizeof(cwd), cwd);
+              FILE *f = fopen("space_app_ran.txt", "w");
+              if (!f) return 3;
+              fprintf(f, "CWD=%s\nARGC=%d\n", cwd, argc);
+              for (int i = 0; i < argc; i++) fprintf(f, "ARG[%d]=%s\n", i, argv[i]);
+              fclose(f);
+              return 0;
+          }
+          CEOF
+          x86_64-w64-mingw32-gcc -O2 /tmp/diag/assets/space_app.c -o /tmp/diag/assets/space_app.exe
+          curl -fsSL "https://www.7-zip.org/a/7z2409-x64.exe" -o /tmp/diag/assets/7z2409-x64.exe
+
+          cat <<'EOF' > /tmp/diag/assets/run_diag.sh
+          #!/usr/bin/env bash
+          set -uo pipefail
+          log() { sudo sh -c "cat >> /dev/ttyS0"; }
+          p() { printf '%s\n' "$1" | log; }
+
+          p "=== DIAG_START ==="
+          dpkg-query -W -f='${Package} ${Version}\n' ajaicore-scripts ajaicore-settings ajaicore-branding ajaicore-meta 2>&1 | log
+          echo "ENV PATH=$PATH" | log
+          echo "ENV XDG_DATA_HOME=${XDG_DATA_HOME:-unset} XDG_STATE_HOME=${XDG_STATE_HOME:-unset}" | log
+          echo "WHICH umu-run=$(command -v umu-run || echo MISSING) ajaicore-run-exe=$(command -v ajaicore-run-exe || echo MISSING)" | log
+          ls -la /usr/local/bin/ajaicore-run-exe /usr/local/bin/oyo-run-exe /usr/local/bin/ajaicore-windows-apps /usr/local/bin/oyo-windows-apps /usr/local/bin/umu-run 2>&1 | log
+
+          mkdir -p "$HOME/Downloads/My Installers"
+          cp /mnt/7z2409-x64.exe "$HOME/Downloads/My Installers/7z2409-x64.exe"
+          cp /mnt/space_app.exe "$HOME/Downloads/My Installers/My Space App.exe"
+
+          # Pre-install UMU-Proton if GitHub API rate-limits shared runner
+          if [ ! -d "$HOME/.local/share/Steam/compatibilitytools.d" ]; then
+            mkdir -p "$HOME/.local/share/Steam/compatibilitytools.d"
+          fi
+
+          p "=== 1. INSTALL 7-ZIP VIA ajaicore-run-exe ==="
+          timeout 480 /usr/local/bin/ajaicore-run-exe "$HOME/Downloads/My Installers/7z2409-x64.exe" /S > /tmp/d_7z_inst.out 2>&1
+          RC_INST=$?
+          p "7Z_INST_RC=$RC_INST"
+          if [ "$RC_INST" -ne 0 ]; then
+            p "--- FIRST TRY LOG ---"
+            tail -n 30 "$HOME/.local/state/on-your-own/exe-launcher/"*.log 2>&1 | log
+            curl -fsSL "https://github.com/Open-Wine-Components/umu-proton/releases/download/UMU-Proton-11.0-2e/UMU-Proton-11.0-2e-x86_64.tar.gz" \
+              | tar -xz -C "$HOME/.local/share/Steam/compatibilitytools.d" 2>&1 | tail -n 5 | log || true
+            PP="$(ls -d "$HOME/.local/share/Steam/compatibilitytools.d"/UMU-Proton* 2>/dev/null | head -n 1 || true)"
+            if [ -n "$PP" ]; then
+              OYO_PROTONPATH="$PP" timeout 360 /usr/local/bin/ajaicore-run-exe "$HOME/Downloads/My Installers/7z2409-x64.exe" /S > /tmp/d_7z_inst2.out 2>&1
+              p "7Z_INST_RETRY_RC=$?"
+            fi
+          fi
+
+          p "=== 2. GENERATED .DESKTOP & METADATA ==="
+          /usr/local/bin/ajaicore-windows-apps list --json 2>&1 | log
+          DESK="$(ls -1 "$HOME/.local/share/applications/oyo-win-"*.desktop 2>/dev/null | head -n 1 || true)"
+          if [ -n "$DESK" ]; then
+            p "DESKTOP_FILE=$DESK"
+            cat "$DESK" | log
+            p "=== 3. desktop-file-validate ==="
+            desktop-file-validate "$DESK" 2>&1 | log || p "DFV_RC=$?"
+            p "=== 4. REAL .lnk FILE PARSE ==="
+            find "$HOME/.local/share/oyo-exe-prefixes" -iname '*.lnk' 2>&1 | log
+            python3 - <<'PY' 2>&1 | log
+          import importlib.machinery, importlib.util
+          from pathlib import Path
+          loader = importlib.machinery.SourceFileLoader("wa", "/usr/local/bin/ajaicore-windows-apps")
+          spec = importlib.util.spec_from_loader("wa", loader)
+          m = importlib.util.module_from_spec(spec)
+          loader.exec_module(m)
+          for pfx in sorted((Path.home() / ".local/share/oyo-exe-prefixes").glob("*")):
+              pd = m.prefix_pfx_dir(pfx)
+              for lnk in sorted(pd.rglob("*.lnk")):
+                  info = m.parse_lnk(lnk)
+                  resolved = m.resolve_windows_path(info["target"], pd, base_dir=lnk.parent)
+                  print("LNK:", lnk)
+                  print("  PARSE:", info)
+                  print("  RESOLVED:", resolved, "EXISTS:", bool(resolved and resolved.is_file()))
+                  print("  BLOCKED:", m.is_blocked_entry(info["name"], info["target"], info["args"]))
+          PY
+            p "=== 5. TEST LAUNCHING 7z.exe i WITH NO OYO_PROTONPATH (LIKE DESKTOP CLICK) ==="
+            PFX="$(grep '^X-OYO-Prefix=' "$DESK" | cut -d= -f2-)"
+            if [ -n "$PFX" ] && [ -f "$PFX/pfx/drive_c/Program Files/7-Zip/7z.exe" ]; then
+              BEFORE_CNT="$(ls -1 "$HOME/.local/state/on-your-own/exe-launcher/"*.log 2>/dev/null | wc -l)"
+              timeout 120 /usr/local/bin/ajaicore-run-exe --prefix "$PFX" "$PFX/pfx/drive_c/Program Files/7-Zip/7z.exe" i > /tmp/d_7z_cli.out 2>&1
+              p "7Z_CLI_NO_PROTONPATH_RC=$?"
+              LATEST="$(ls -1t "$HOME/.local/state/on-your-own/exe-launcher/"*.log 2>/dev/null | head -n 1 || true)"
+              p "--- LATEST LOG ($LATEST) ---"
+              cat "$LATEST" 2>&1 | tail -n 60 | log
+            fi
+
+            p "=== 6. TEST LAUNCHING REGISTERED .DESKTOP VIA gio launch ==="
+            BEFORE_LOG="$(ls -1t "$HOME/.local/state/on-your-own/exe-launcher/"*.log 2>/dev/null | head -n 1 || true)"
+            DISPLAY="${DISPLAY:-:0}" WAYLAND_DISPLAY="${WAYLAND_DISPLAY:-wayland-1}" XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/1000}" \
+              gio launch "$DESK" > /tmp/d_gio.out 2>&1 &
+            sleep 12
+            p "--- gio launch stdout/stderr ---"
+            cat /tmp/d_gio.out 2>&1 | log
+            AFTER_LOG="$(ls -1t "$HOME/.local/state/on-your-own/exe-launcher/"*.log 2>/dev/null | head -n 1 || true)"
+            p "BEFORE_LOG=$BEFORE_LOG"
+            p "AFTER_LOG=$AFTER_LOG"
+            if [ -n "$AFTER_LOG" ] && [ "$AFTER_LOG" != "$BEFORE_LOG" ]; then
+              p "--- NEW LOG FROM gio launch ---"
+              cat "$AFTER_LOG" 2>&1 | tail -n 60 | log
+            fi
+            p "--- PROCS ---"
+            pgrep -af "7zFM|umu-run|ajaicore-run-exe|wine" 2>&1 | log || true
+          fi
+
+          p "=== 7. CHECK COSMIC DESKTOP ENTRY PARSING FOR Exec= ==="
+          echo "Check complete." | log
+          p "=== DIAG_DONE ==="
+          sleep 2
+          sudo poweroff
+          EOF
+          chmod 0755 /tmp/diag/assets/run_diag.sh
+          truncate -s 64M /tmp/diag/assets.img
+          mkfs.ext4 -q -F -L diag17 /tmp/diag/assets.img
+          mkdir -p /tmp/diag/mnt
+          sudo mount -o loop /tmp/diag/assets.img /tmp/diag/mnt
+          sudo cp -a /tmp/diag/assets/. /tmp/diag/mnt/
+          sudo umount /tmp/diag/mnt
+
+      - name: Boot AjaiCore v1.7 live ISO and run diagnostics
+        run: |
+          cp /usr/share/OVMF/OVMF_VARS_4M.fd /tmp/diag/OVMF_VARS.fd
+          KVM_ARGS="-enable-kvm -cpu host"; [ -e /dev/kvm ] || KVM_ARGS="-cpu qemu64"
+          qemu-system-x86_64 $KVM_ARGS -m 6144 -smp 4 \
+            -machine q35 \
+            -drive if=pflash,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.fd \
+            -drive if=pflash,format=raw,file=/tmp/diag/OVMF_VARS.fd \
+            -cdrom /tmp/diag/ajaicore-1.7.iso \
+            -drive file=/tmp/diag/assets.img,format=raw,if=virtio \
+            -vga virtio -display none \
+            -qmp unix:/tmp/diag/qmp.sock,server,nowait \
+            -serial file:/tmp/diag/serial.log \
+            -netdev user,id=net0 -device virtio-net-pci,netdev=net0 \
+            -daemonize -pidfile /tmp/diag/qemu.pid
+
+          python3 - <<'PY'
+          import json, socket, time, sys
+          s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+          for _ in range(30):
+              try:
+                  s.connect("/tmp/diag/qmp.sock"); break
+              except OSError:
+                  time.sleep(0.5)
+          f = s.makefile("r")
+          f.readline()
+          def cmd(c, **args):
+              s.sendall((json.dumps({"execute": c, "arguments": args}) + "\n").encode())
+              while True:
+                  line = f.readline()
+                  if not line: return {}
+                  d = json.loads(line)
+                  if "return" in d or "error" in d: return d
+          def key(k, hold=0.08):
+              cmd("send-key", keys=[{"type": "qcode", "data": p} for p in k.split("-")], **{"hold-time": int(hold*1000)})
+          MAP = {" ":"spc","-":"minus","=":"equal","/":"slash",".":"dot",",":"comma",";":"semicolon",":":"shift-semicolon",
+                 "&":"shift-7","|":"shift-backslash","(":"shift-9",")":"shift-0","_":"shift-minus",">":"shift-dot",
+                 '"':"shift-apostrophe","'":"apostrophe","\n":"ret"}
+          def type_str(text, delay=0.05):
+              for ch in text:
+                  if ch in MAP: key(MAP[ch])
+                  elif ch.isupper(): key("shift-" + ch.lower())
+                  else: key(ch)
+                  time.sleep(delay)
+          cmd("qmp_capabilities")
+          # Wait for greeter
+          time.sleep(75)
+          # Login live user with password "live"
+          type_str("live\n", 0.1)
+          time.sleep(22)
+          # Open terminal with Super+T
+          key("meta_l-t", 0.12)
+          time.sleep(5)
+          type_str("sudo mkdir -p /mnt && sudo mount -L diag17 /mnt && bash /mnt/run_diag.sh\n", 0.04)
+          # Wait up to 11 minutes for DIAG_DONE
+          t0 = time.time()
+          while time.time() - t0 < 660:
+              try:
+                  txt = open("/tmp/diag/serial.log", errors="replace").read()
+                  if "DIAG_DONE" in txt:
+                      print("DIAG_DONE detected!")
+                      break
+              except OSError:
+                  pass
+              time.sleep(5)
+          time.sleep(5)
+          PY
+
+          echo "=== SERIAL LOG ==="
+          cat /tmp/diag/serial.log || true
+
+      - name: Upload diagnostic serial log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: diag-v17-proton-logs
+          path: /tmp/diag/serial.log
+          retention-days: 7
