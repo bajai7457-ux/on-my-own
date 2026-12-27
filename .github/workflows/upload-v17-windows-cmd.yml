@@ -1,0 +1,31 @@
+name: Upload Windows ISO Combiner to v1.7 Release
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  upload-cmd:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Ensure CRLF endings and upload to Release v1.7
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          python3 - <<'PY'
+          with open("scripts/combine-ajaicore-1.7-iso.cmd", "rb") as f:
+              data = f.read().replace(b"\r\n", b"\n").replace(b"\r", b"\n").replace(b"\n", b"\r\n")
+          with open("/tmp/combine-ajaicore-1.7-iso.cmd", "wb") as f:
+              f.write(data)
+          print(f"Prepared /tmp/combine-ajaicore-1.7-iso.cmd ({len(data)} bytes, CRLF)")
+          PY
+          file /tmp/combine-ajaicore-1.7-iso.cmd
+          gh release upload v1.7 -R "$REPO" /tmp/combine-ajaicore-1.7-iso.cmd --clobber
