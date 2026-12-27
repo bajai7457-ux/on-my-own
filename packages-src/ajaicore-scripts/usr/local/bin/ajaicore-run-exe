@@ -266,13 +266,53 @@ check_umu_failed() {
     return 0
 }
 
+explain_exit_reason() {
+    local rc="$1"
+    local log_file="$2"
+    local missing_dll=""
+    if [ -f "$log_file" ]; then
+        missing_dll="$(grep -oE "Library [^ ]+ not found|import_dll Library [^ ]+|Module [^ ]+ not found" "$log_file" 2>/dev/null | tail -n 1 || true)"
+        if [ -n "$missing_dll" ]; then
+            printf 'Missing Windows runtime/DLL: %s' "$missing_dll"
+            return 0
+        fi
+        if grep -qE "urllib\.error\.|requests\.exceptions\.|ConnectionError|Temporary failure in name resolution" "$log_file" 2>/dev/null; then
+            printf 'Could not reach GitHub/Steam runtime server while resolving Proton.'
+            return 0
+        fi
+        if grep -qE "Environment variable not set|FileNotFoundError: PROTONPATH" "$log_file" 2>/dev/null; then
+            printf 'Proton runtime path could not be resolved (try opening the app once while online).'
+            return 0
+        fi
+    fi
+    case "$rc" in
+        53)
+            printf 'Exit code 53: missing DLL/runtime library or invalid Windows path/argument.'
+            ;;
+        127)
+            printf 'Exit code 127: required launcher or runtime component was not found.'
+            ;;
+        126)
+            printf 'Exit code 126: file is not executable or permission was denied.'
+            ;;
+        *)
+            printf 'See log for details (exit code %s).' "$rc"
+            ;;
+    esac
+}
+
 umu-run "$EXE_PATH" "$@" >> "$LOG_FILE" 2>&1
 RC=$?
 if ! check_umu_failed "$RC"; then
     [ "$RC" -eq 0 ] && RC=1
-    # If PROTONPATH was auto/empty and a local Proton already exists, retry once with it
-    # so installed Windows apps keep opening even offline or during GitHub API rate limits.
-    if [ -z "${PROTONPATH:-}" ]; then
+    # Only retry with LOCAL_PROTON when umu-run failed BEFORE launching the Windows executable
+    # (e.g., GitHub API rate-limit or offline lookup). Never double-launch an app that already
+    # ran under Proton and returned its own exit code (such as 53).
+    ALREADY_LAUNCHED=0
+    if grep -q "Proton: Executable a unix path, launching" "$LOG_FILE" 2>/dev/null; then
+        ALREADY_LAUNCHED=1
+    fi
+    if [ "$ALREADY_LAUNCHED" -eq 0 ] && [ -z "${PROTONPATH:-}" ]; then
         LOCAL_PROTON="$(find_local_proton || true)"
         if [ -n "$LOCAL_PROTON" ]; then
             echo "INFO: Retrying with locally installed Proton: $LOCAL_PROTON" >> "$LOG_FILE"
@@ -288,7 +328,8 @@ fi
 
 if [ "$RC" -ne 0 ]; then
     [ -n "$SNAP_FILE" ] && rm -f "$SNAP_FILE"
-    fail_with_log "$LOG_FILE" "Could not start $EXE_FILE (code $RC)" "See log for details." "$RC"
+    REASON="$(explain_exit_reason "$RC" "$LOG_FILE")"
+    fail_with_log "$LOG_FILE" "Could not start $EXE_FILE (code $RC)" "$REASON" "$RC"
 fi
 
 # Persist the resolved Proton directory for reliable future launches from Applications.

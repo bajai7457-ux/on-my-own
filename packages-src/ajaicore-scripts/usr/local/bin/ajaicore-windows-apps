@@ -280,10 +280,10 @@ def parse_lnk(path: Path) -> dict:
         if is_unicode:
             raw = data[pos:pos + n * 2]
             pos += n * 2
-            return raw.decode("utf-16-le", errors="replace")
+            return raw.decode("utf-16-le", errors="replace").replace("\x00", "")
         raw = data[pos:pos + n]
         pos += n
-        return raw.decode("cp1252", errors="replace")
+        return raw.decode("cp1252", errors="replace").replace("\x00", "")
 
     if has_name:
         desc = read_string_data()
@@ -632,10 +632,24 @@ def _exec_arg(s: str) -> str:
     return f'"{inner}"'
 
 
+def _clean_arg_tokens(tokens: list) -> list:
+    """Remove embedded NUL bytes and empty/whitespace-only argument tokens."""
+    out = []
+    for t in tokens or []:
+        s = str(t).replace("\x00", "")
+        if s.strip() == "":
+            continue
+        out.append(s)
+    return out
+
+
 def _split_windows_args(args: str) -> list:
     """Split a Windows command-line argument string without keeping stray outer quotes."""
     tokens = []
     if not args:
+        return tokens
+    args = str(args).replace("\x00", "")
+    if not args.strip():
         return tokens
     i = 0
     n = len(args)
@@ -754,6 +768,18 @@ def _strip_double_wrapped_quotes(tok: str) -> str:
     return tok
 
 
+def build_launch_argv(prefix: Path, work_dir: Path, target_exe: Path, arg_tokens: list) -> list:
+    """Single shared launcher command builder used by both .desktop Exec= and the GUI Launch button."""
+    cmd = [
+        "/usr/local/bin/ajaicore-run-exe",
+        "--prefix", str(_normalize_prefix_dir(prefix)),
+        "--workdir", str(work_dir),
+        str(target_exe),
+    ]
+    cmd.extend(_clean_arg_tokens(arg_tokens))
+    return cmd
+
+
 def register_app(
     prefix: Path,
     name: str,
@@ -785,15 +811,16 @@ def register_app(
             pass
 
     clean_name = _desktop_value(name) or target_exe.stem or "Windows App"
+    clean_raw_args = (args or "").replace("\x00", "")
     if extra_args_list is not None:
-        arg_tokens = [str(a) for a in extra_args_list if str(a) != ""]
+        arg_tokens = _clean_arg_tokens(extra_args_list)
     else:
-        arg_tokens = _split_windows_args(args)
+        arg_tokens = _clean_arg_tokens(_split_windows_args(clean_raw_args))
 
     if app_id_override:
         full_id = app_id_override
     else:
-        app_id_src = f"{prefix}|{target_exe}|{args}".encode("utf-8", errors="replace")
+        app_id_src = f"{prefix}|{target_exe}|{clean_raw_args}".encode("utf-8", errors="replace")
         app_id = hashlib.sha256(app_id_src).hexdigest()[:12]
         safe_slug = re.sub(r"[^a-z0-9]+", "-", clean_name.lower()).strip("-")[:32] or "winapp"
         full_id = f"{safe_slug}-{app_id}"
@@ -810,14 +837,16 @@ def register_app(
     icon_value = str(icon_file) if icon_file else (icon_value_override or "application-x-ms-dos-executable")
 
     category = "Game;" if any(tok in str(target_exe).lower() for tok in ("/games/", "steamapps", "gog")) else "Utility;"
-    exec_parts = [
-        "/usr/local/bin/ajaicore-run-exe",
-        "--prefix", _exec_arg(str(prefix)),
-        "--workdir", _exec_arg(str(work_dir)),
-        _exec_arg(str(target_exe)),
-    ]
-    for tok in arg_tokens:
-        exec_parts.append(_exec_arg(tok))
+    raw_argv = build_launch_argv(prefix, work_dir, target_exe, arg_tokens)
+    exec_parts = [raw_argv[0]]
+    i = 1
+    while i < len(raw_argv):
+        if raw_argv[i] in ("--prefix", "--workdir") and i + 1 < len(raw_argv):
+            exec_parts.extend([raw_argv[i], _exec_arg(raw_argv[i + 1])])
+            i += 2
+        else:
+            exec_parts.append(_exec_arg(raw_argv[i]))
+            i += 1
     exec_line = _desktop_escape(" ".join(exec_parts))
     uninstall_exec = _desktop_escape(f"/usr/local/bin/ajaicore-windows-apps uninstall --confirm-gui {_exec_arg(full_id)}")
 
@@ -855,7 +884,7 @@ def register_app(
         "prefix": str(prefix),
         "target_exe": str(target_exe),
         "workdir": str(work_dir),
-        "args": args if extra_args_list is None else " ".join(arg_tokens),
+        "args": clean_raw_args.strip() if extra_args_list is None else " ".join(arg_tokens),
         "args_list": arg_tokens,
         "desktop_file": str(desktop_path),
         "icon_file": str(icon_file) if icon_file else "",
@@ -1254,18 +1283,18 @@ def cmd_repair(args):
             print(f"SKIP|missing-target|{dp}|{raw_target}")
             continue
 
-        # Repair args: prefer clean args_list/raw args from .lnk if target matched; else strip old double-quotes.
+        # Repair args: prefer clean args_list/raw args from .lnk if target matched; else strip old double-quotes & NULs.
         if lnk_info and lnk_info.get("args"):
-            arg_list = _split_windows_args(lnk_info["args"])
-            raw_args_str = lnk_info["args"]
+            arg_list = _clean_arg_tokens(_split_windows_args(lnk_info["args"]))
+            raw_args_str = str(lnk_info["args"]).replace("\x00", "").strip()
         elif meta and isinstance(meta.get("args_list"), list):
-            arg_list = [_strip_double_wrapped_quotes(str(a)) for a in meta["args_list"] if str(a) != ""]
-            raw_args_str = meta.get("args", "")
+            arg_list = _clean_arg_tokens([_strip_double_wrapped_quotes(str(a)) for a in meta["args_list"]])
+            raw_args_str = str(meta.get("args", "")).replace("\x00", "").strip()
         elif meta and meta.get("args"):
-            arg_list = _split_windows_args(meta["args"])
-            raw_args_str = meta["args"]
+            arg_list = _clean_arg_tokens(_split_windows_args(meta["args"]))
+            raw_args_str = str(meta["args"]).replace("\x00", "").strip()
         else:
-            arg_list = [_strip_double_wrapped_quotes(a) for a in ex_args if a != ""]
+            arg_list = _clean_arg_tokens([_strip_double_wrapped_quotes(a) for a in ex_args])
             raw_args_str = " ".join(arg_list)
 
         # Also check if a .lnk exists for workdir/args when metadata lacked workdir
@@ -1279,19 +1308,31 @@ def cmd_repair(args):
             if found_info:
                 work_dir = resolve_lnk_workdir(found_info, target_path, prefix_pfx_dir(prefix))
                 if not arg_list and found_info.get("args"):
-                    arg_list = _split_windows_args(found_info["args"])
-                    raw_args_str = found_info["args"]
+                    arg_list = _clean_arg_tokens(_split_windows_args(found_info["args"]))
+                    raw_args_str = str(found_info["args"]).replace("\x00", "").strip()
         if work_dir is None or not work_dir.is_dir():
             work_dir = target_path.parent
 
+        has_bad_meta_args = False
+        if meta is not None:
+            if "\x00" in str(meta.get("args", "")):
+                has_bad_meta_args = True
+            if isinstance(meta.get("args_list"), list):
+                if any(("\x00" in str(a) or str(a).strip() == "") for a in meta["args_list"]):
+                    has_bad_meta_args = True
+
+        exec_line_raw = kv.get("Exec", "")
         needs_write = (
             not dp.is_file()
             or "Path=" not in old_text
-            or "--workdir" not in kv.get("Exec", "")
-            or "/usr/local/bin/oyo-run-exe" in kv.get("Exec", "")
-            or '"\\"' in kv.get("Exec", "")
+            or "--workdir" not in exec_line_raw
+            or "/usr/local/bin/oyo-run-exe" in exec_line_raw
+            or '"\\"' in exec_line_raw
+            or exec_line_raw.rstrip().endswith(' ""')
             or "X-AjaiCore-WorkDir=" not in old_text
             or (meta is not None and not meta.get("workdir"))
+            or has_bad_meta_args
+            or any(("\x00" in a or a.strip() == "") for a in ex_args)
         )
         if not needs_write:
             # Verify existing Exec= matches exact prefix and target after unescaping
@@ -1398,16 +1439,18 @@ def cmd_gui(_args):
             self.listbox.show_all()
 
         def _on_launch(self, _btn, app):
-            cmd = ["/usr/local/bin/ajaicore-run-exe", "--prefix", app["prefix"]]
-            workdir = app.get("workdir") or str(Path(app["target_exe"]).parent)
-            if workdir and os.path.isdir(workdir):
-                cmd.extend(["--workdir", workdir])
-            cmd.append(app["target_exe"])
+            target_exe = Path(app["target_exe"])
+            workdir = Path(app.get("workdir") or str(target_exe.parent))
+            if not workdir.is_dir():
+                workdir = target_exe.parent
             if isinstance(app.get("args_list"), list):
-                cmd.extend(str(a) for a in app["args_list"] if str(a) != "")
+                arg_tokens = _clean_arg_tokens(app["args_list"])
             elif app.get("args"):
-                cmd.extend(_split_windows_args(app["args"]))
-            subprocess.Popen(cmd, cwd=workdir if (workdir and os.path.isdir(workdir)) else None, start_new_session=True)
+                arg_tokens = _clean_arg_tokens(_split_windows_args(app["args"]))
+            else:
+                arg_tokens = []
+            cmd = build_launch_argv(Path(app["prefix"]), workdir, target_exe, arg_tokens)
+            subprocess.Popen(cmd, cwd=str(workdir) if workdir.is_dir() else None, start_new_session=True)
 
         def _on_uninstall(self, _btn, app):
             subprocess.run(["/usr/local/bin/ajaicore-windows-apps", "uninstall", "--confirm-gui", app["id"]], check=False)

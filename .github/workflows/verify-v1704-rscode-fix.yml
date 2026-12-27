@@ -1,0 +1,307 @@
+name: Verify AjaiCore 1.7.0-4 RSCode NUL-Arg & Code-53 Fix (NO Publish)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  verify-1704:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Enable KVM and install tools
+        run: |
+          if [ -e /dev/kvm ]; then sudo chmod 666 /dev/kvm; fi
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq qemu-system-x86 qemu-utils ovmf gcc-mingw-w64-x86-64 curl e2fsprogs dpkg-dev apt-utils
+
+      - name: Build candidate 1.7.0-4 .deb repo
+        run: |
+          mkdir -p /tmp/v1704/assets/repo/pool/main /tmp/v1704/assets/repo/dists/forky/main/binary-amd64 /tmp/v1704/assets/repo/dists/forky/main/binary-all
+          chmod 0755 scripts/build-debs.sh
+          scripts/build-debs.sh 1.7.0-4 /tmp/v1704/assets/repo/pool/main
+          (
+            cd /tmp/v1704/assets/repo
+            dpkg-scanpackages pool/main > dists/forky/main/binary-amd64/Packages
+            gzip -9kf dists/forky/main/binary-amd64/Packages
+            cp dists/forky/main/binary-amd64/Packages dists/forky/main/binary-all/Packages
+            gzip -9kf dists/forky/main/binary-all/Packages
+            apt-ftparchive -o APT::FTPArchive::Release::Origin="AjaiCore" \
+              -o APT::FTPArchive::Release::Label="AjaiCore Candidate Test" \
+              -o APT::FTPArchive::Release::Suite="forky" \
+              -o APT::FTPArchive::Release::Codename="forky" \
+              -o APT::FTPArchive::Release::Architectures="amd64 all" \
+              -o APT::FTPArchive::Release::Components="main" \
+              release dists/forky > dists/forky/Release
+          )
+
+      - name: Download AjaiCore v1.7 ISO from Release v1.7
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p /tmp/v1704/iso
+          gh release download v1.7 -R "${{ github.repository }}" \
+            -p 'ajaicore-1.7-amd64.iso.part-*' \
+            -D /tmp/v1704/iso
+          cat /tmp/v1704/iso/ajaicore-1.7-amd64.iso.part-* > /tmp/v1704/ajaicore-1.7.iso
+          rm -f /tmp/v1704/iso/ajaicore-1.7-amd64.iso.part-*
+
+      - name: Build test Windows executables and verification script
+        run: |
+          cat <<'CEOF' > /tmp/v1704/assets/app.c
+          #include <stdio.h>
+          #include <windows.h>
+          int main(int argc, char **argv) {
+              char cwd[MAX_PATH] = {0};
+              GetCurrentDirectoryA(sizeof(cwd), cwd);
+              FILE *f = fopen("app_ran.txt", "w");
+              if (!f) return 3;
+              fprintf(f, "CWD=%s\nARGC=%d\n", cwd, argc);
+              for (int i = 0; i < argc; i++) fprintf(f, "ARG[%d]=%s\n", i, argv[i]);
+              fclose(f);
+              return 0;
+          }
+          CEOF
+          x86_64-w64-mingw32-gcc -O2 /tmp/v1704/assets/app.c -o /tmp/v1704/assets/app.exe
+
+          cat <<'EOF' > /tmp/v1704/assets/run_verify.sh
+          #!/usr/bin/env bash
+          set -uo pipefail
+          log() { sudo sh -c "cat >> /dev/ttyS0"; }
+          p() { printf '%s\n' "$1" | log; }
+
+          p "=== 1. UPGRADE ISO (1.7.0-2) TO LIVE 1.7.0-3 FIRST ==="
+          sudo apt-get update -o Dir::Etc::sourcelist="sources.list.d/on-your-own.sources" -o Dir::Etc::sourceparts="-" -o APT::Get::List-Cleanup="0" > /tmp/upd_1703.log 2>&1 || true
+          sudo DEBIAN_FRONTEND=noninteractive apt-get upgrade -y -o Dir::Etc::sourcelist="sources.list.d/on-your-own.sources" -o Dir::Etc::sourceparts="-" > /tmp/upg_1703.log 2>&1 || true
+          dpkg-query -W -f='${Package} ${Version}\n' ajaicore-scripts ajaicore-meta 2>&1 | log
+
+          mkdir -p "$HOME/Documents"
+          echo "KEEP_ME_1704" > "$HOME/Documents/keep-me.txt"
+
+          p "=== 2. SEED EXACT BROKEN RSCODE 1.7.0-3 ENTRY (args=\u0000, trailing \"\") ==="
+          PFX="$HOME/.local/share/oyo-exe-prefixes/rscodeusersetup-x64-1-151-0-3-1aec2cb0ad1d"
+          RDIR="$PFX/drive_c/users/steamuser/AppData/Local/Programs/RSCode"
+          mkdir -p "$RDIR" "$HOME/.local/share/applications" "$HOME/.local/share/on-your-own/windows-apps"
+          ln -sfn . "$PFX/pfx"
+          cp /mnt/app.exe "$RDIR/rscode.exe"
+          DESK="$HOME/.local/share/applications/oyo-win-rscode-c3ee4c182e38.desktop"
+          cat <<DEOF > "$DESK"
+          [Desktop Entry]
+          Type=Application
+          Version=1.0
+          Name=RSCode
+          Comment=Windows program (AjaiCore Proton)
+          Exec=/usr/local/bin/ajaicore-run-exe --prefix "$PFX" --workdir "$RDIR" "$RDIR/rscode.exe" ""
+          Path=$RDIR
+          Icon=application-x-ms-dos-executable
+          Terminal=false
+          Categories=Utility;
+          StartupNotify=true
+          Actions=Uninstall;
+          X-OYO-Windows-App=true
+          X-OYO-App-Id=rscode-c3ee4c182e38
+          X-OYO-Prefix=$PFX
+          X-AjaiCore-WorkDir=$RDIR
+          X-AjaiCore-Target=$RDIR/rscode.exe
+          DEOF
+          chmod 0755 "$DESK"
+          python3 - "$PFX" "$RDIR" "$DESK" "$HOME/.local/share/on-your-own/windows-apps/rscode-c3ee4c182e38.json" <<'PY'
+          import json, sys
+          pfx, rdir, desk, out = sys.argv[1:5]
+          json.dump({
+              "id": "rscode-c3ee4c182e38",
+              "name": "RSCode",
+              "prefix": pfx,
+              "target_exe": rdir + "/rscode.exe",
+              "workdir": rdir,
+              "args": "\u0000",
+              "args_list": ["\u0000"],
+              "desktop_file": desk,
+              "icon_file": "",
+              "icon_value": "application-x-ms-dos-executable",
+              "uninstall_cmd": ""
+          }, open(out, "w"), indent=2)
+          PY
+
+          # Also seed a second installed program (space path, no broken args)
+          PFX2="$HOME/.local/share/oyo-exe-prefixes/second app-1234567890ab"
+          DIR2="$PFX2/drive_c/Program Files/Second App"
+          mkdir -p "$DIR2"
+          ln -sfn . "$PFX2/pfx"
+          cp /mnt/app.exe "$DIR2/Second App.exe"
+          DESK2="$HOME/.local/share/applications/oyo-win-second-app-1234567890ab.desktop"
+          cat <<DEOF > "$DESK2"
+          [Desktop Entry]
+          Type=Application
+          Version=1.0
+          Name=Second App
+          Comment=Windows program (AjaiCore Proton)
+          Exec=/usr/local/bin/ajaicore-run-exe --prefix "$PFX2" --workdir "$DIR2" "$DIR2/Second App.exe"
+          Path=$DIR2
+          Icon=application-x-ms-dos-executable
+          Terminal=false
+          Categories=Utility;
+          X-OYO-Windows-App=true
+          X-OYO-App-Id=second-app-1234567890ab
+          X-OYO-Prefix=$PFX2
+          X-AjaiCore-WorkDir=$DIR2
+          X-AjaiCore-Target=$DIR2/Second App.exe
+          DEOF
+          chmod 0755 "$DESK2"
+
+          p "=== 3. UPGRADE 1.7.0-3 -> 1.7.0-4 VIA sudo apt update && sudo apt upgrade ==="
+          sudo sh -c 'echo "deb [trusted=yes] file:/mnt/repo forky main" > /etc/apt/sources.list.d/ajaicore-1704-test.list'
+          sudo apt-get update -o Dir::Etc::sourcelist="sources.list.d/ajaicore-1704-test.list" -o Dir::Etc::sourceparts="-" -o APT::Get::List-Cleanup="0" > /tmp/apt_upd4.log 2>&1
+          RC_UPD=$?
+          sudo DEBIAN_FRONTEND=noninteractive apt-get upgrade -y -o Dir::Etc::sourcelist="sources.list.d/ajaicore-1704-test.list" -o Dir::Etc::sourceparts="-" > /tmp/apt_upg4.log 2>&1
+          RC_UPG=$?
+          p "APT_UPD_RC=$RC_UPD APT_UPG_RC=$RC_UPG"
+          tail -n 25 /tmp/apt_upg4.log | log
+          dpkg-query -W -f='${Package} ${Version} ${Status}\n' ajaicore-archive-keyring ajaicore-scripts ajaicore-settings ajaicore-branding ajaicore-meta 2>&1 | log
+          p "OS_VERSION_AFTER=$(grep '^VERSION_ID=' /etc/os-release)"
+          p "USER_DOC_AFTER=$(cat "$HOME/Documents/keep-me.txt")"
+
+          p "=== 4. CHECK REPAIRED RSCODE .DESKTOP & JSON (NO \\u0000, NO \"\") ==="
+          cat "$DESK" | log
+          desktop-file-validate "$DESK" 2>&1 | log && p "DFV_RSCODE=OK" || p "DFV_RSCODE=FAIL"
+          cat "$HOME/.local/share/on-your-own/windows-apps/rscode-c3ee4c182e38.json" | log
+          BAD_OWN="$(find "$HOME/.local/share/applications" "$HOME/.local/share/on-your-own/windows-apps" -user root 2>/dev/null | wc -l)"
+          p "ROOT_OWNED_FILES_IN_HOME=$BAD_OWN"
+
+          p "=== 5. TEST EXIT CODE 53 NOTIFICATION & NO DOUBLE-RETRY ==="
+          mkdir -p /tmp/fakebin
+          cat <<'FEOF' > /tmp/fakebin/umu-run
+          #!/bin/sh
+          echo "CALL" >> /tmp/umu_calls.log
+          echo "Proton: Executable a unix path, launching with /unix option."
+          exit 53
+          FEOF
+          cat <<'NEOF' > /tmp/fakebin/notify-send
+          #!/bin/sh
+          echo "NOTIFY: $*" >> /tmp/notify53.log
+          NEOF
+          chmod 0755 /tmp/fakebin/umu-run /tmp/fakebin/notify-send
+          rm -f /tmp/umu_calls.log /tmp/notify53.log
+          PATH="/tmp/fakebin:$PATH" /usr/local/bin/ajaicore-run-exe --prefix "$PFX" --workdir "$RDIR" "$RDIR/rscode.exe" > /tmp/rc53.out 2>&1
+          p "CODE53_RC=$?"
+          p "UMU_CALL_COUNT=$(wc -l < /tmp/umu_calls.log 2>/dev/null || echo 0)"
+          cat /tmp/notify53.log 2>&1 | log
+
+          p "=== 6. LAUNCH REPAIRED RSCODE-STYLE EXE & SECOND APP VIA REAL PROTON ==="
+          mkdir -p "$HOME/.local/share/Steam/compatibilitytools.d"
+          curl -fsSL "https://github.com/Open-Wine-Components/umu-proton/releases/download/UMU-Proton-11.0-2e/UMU-Proton-11.0-2e-x86_64.tar.gz" \
+            | tar -xz -C "$HOME/.local/share/Steam/compatibilitytools.d" 2>&1 | tail -n 3 | log || true
+          PP="$(ls -d "$HOME/.local/share/Steam/compatibilitytools.d"/UMU-Proton* 2>/dev/null | head -n 1 || true)"
+          if [ -n "$PP" ]; then
+            printf '%s\n' "$PP" > "$PFX/.ajaicore-proton-path"
+            printf '%s\n' "$PP" > "$PFX2/.ajaicore-proton-path"
+          fi
+          rm -f "$RDIR/app_ran.txt" "$DIR2/app_ran.txt"
+          DISPLAY="${DISPLAY:-:0}" WAYLAND_DISPLAY="${WAYLAND_DISPLAY:-wayland-1}" XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/1000}" \
+            gio launch "$DESK" > /tmp/gio1.out 2>&1 &
+          for _ in $(seq 1 45); do
+            [ -s "$RDIR/app_ran.txt" ] && break
+            sleep 2
+          done
+          p "RSCODE_STYLE_MARKER:"
+          cat "$RDIR/app_ran.txt" 2>&1 | log || p "RSCODE_MARKER=MISSING"
+
+          DISPLAY="${DISPLAY:-:0}" WAYLAND_DISPLAY="${WAYLAND_DISPLAY:-wayland-1}" XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/1000}" \
+            gio launch "$DESK2" > /tmp/gio2.out 2>&1 &
+          for _ in $(seq 1 45); do
+            [ -s "$DIR2/app_ran.txt" ] && break
+            sleep 2
+          done
+          p "SECOND_APP_MARKER:"
+          cat "$DIR2/app_ran.txt" 2>&1 | log || p "SECOND_MARKER=MISSING"
+
+          p "=== VERIFY_1704_DONE ==="
+          sleep 2
+          sudo poweroff
+          EOF
+          chmod 0755 /tmp/v1704/assets/run_verify.sh
+          truncate -s 64M /tmp/v1704/assets.img
+          mkfs.ext4 -q -F -L v1704 /tmp/v1704/assets.img
+          mkdir -p /tmp/v1704/mnt
+          sudo mount -o loop /tmp/v1704/assets.img /tmp/v1704/mnt
+          sudo cp -a /tmp/v1704/assets/. /tmp/v1704/mnt/
+          sudo umount /tmp/v1704/mnt
+
+      - name: Boot AjaiCore v1.7 live ISO and run 1.7.0-4 verification
+        run: |
+          cp /usr/share/OVMF/OVMF_VARS_4M.fd /tmp/v1704/OVMF_VARS.fd
+          KVM_ARGS="-enable-kvm -cpu host"; [ -e /dev/kvm ] || KVM_ARGS="-cpu qemu64"
+          qemu-system-x86_64 $KVM_ARGS -m 6144 -smp 4 \
+            -machine q35 \
+            -drive if=pflash,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.fd \
+            -drive if=pflash,format=raw,file=/tmp/v1704/OVMF_VARS.fd \
+            -cdrom /tmp/v1704/ajaicore-1.7.iso \
+            -drive file=/tmp/v1704/assets.img,format=raw,if=virtio \
+            -vga virtio -display none \
+            -qmp unix:/tmp/v1704/qmp.sock,server,nowait \
+            -serial file:/tmp/v1704/serial.log \
+            -netdev user,id=net0 -device virtio-net-pci,netdev=net0 \
+            -daemonize -pidfile /tmp/v1704/qemu.pid
+
+          python3 - <<'PY'
+          import json, socket, time
+          s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+          for _ in range(30):
+              try:
+                  s.connect("/tmp/v1704/qmp.sock"); break
+              except OSError:
+                  time.sleep(0.5)
+          f = s.makefile("r"); f.readline()
+          def cmd(c, **args):
+              s.sendall((json.dumps({"execute": c, "arguments": args}) + "\n").encode())
+              while True:
+                  line = f.readline()
+                  if not line: return {}
+                  d = json.loads(line)
+                  if "return" in d or "error" in d: return d
+          def key(k, hold=0.08):
+              cmd("send-key", keys=[{"type": "qcode", "data": p} for p in k.split("-")], **{"hold-time": int(hold*1000)})
+          MAP = {" ":"spc","-":"minus","=":"equal","/":"slash",".":"dot",",":"comma",";":"semicolon",":":"shift-semicolon",
+                 "&":"shift-7","|":"shift-backslash","(":"shift-9",")":"shift-0","_":"shift-minus",">":"shift-dot",
+                 '"':"shift-apostrophe","'":"apostrophe","\n":"ret"}
+          def type_str(text, delay=0.05):
+              for ch in text:
+                  if ch in MAP: key(MAP[ch])
+                  elif ch.isupper(): key("shift-" + ch.lower())
+                  else: key(ch)
+                  time.sleep(delay)
+          cmd("qmp_capabilities")
+          time.sleep(75)
+          type_str("live\n", 0.1)
+          time.sleep(22)
+          key("meta_l-t", 0.12)
+          time.sleep(5)
+          type_str("sudo mkdir -p /mnt && sudo mount -L v1704 /mnt && bash /mnt/run_verify.sh\n", 0.04)
+          t0 = time.time()
+          while time.time() - t0 < 660:
+              try:
+                  if "VERIFY_1704_DONE" in open("/tmp/v1704/serial.log", errors="replace").read():
+                      print("VERIFY_1704_DONE detected!")
+                      break
+              except OSError:
+                  pass
+              time.sleep(5)
+          time.sleep(5)
+          PY
+
+          cat /tmp/v1704/serial.log || true
+
+      - name: Upload verification proof log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: verify-1704-rscode-fix-proof
+          path: /tmp/v1704/serial.log
+          retention-days: 7
