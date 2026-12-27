@@ -9,7 +9,7 @@ on:
       version:
         description: "Package version to build & publish (e.g. 1.6.0-1 or 1.5.9-1)"
         required: true
-        default: "1.6.0-1"
+        default: "1.7.0-2"
 
 permissions:
   contents: write
@@ -35,8 +35,11 @@ jobs:
           fi
           RAW="${RAW#v}"
           case "$RAW" in
-            *-*) DEB_VER="$RAW" ;;
-            *)   DEB_VER="${RAW}-1" ;;
+            1.7|1.7.0) DEB_VER="1.7.0-2" ;;
+            *-*)       DEB_VER="$RAW" ;;
+            *.*.*)     DEB_VER="${RAW}-1" ;;
+            *.*)       DEB_VER="${RAW}.0-1" ;;
+            *)         DEB_VER="${RAW}-1" ;;
           esac
           echo "deb_ver=$DEB_VER" >> "$GITHUB_OUTPUT"
           echo "Building APT repo packages for version: $DEB_VER"
