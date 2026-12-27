@@ -1,3 +1,97 @@
+Package: ajaicore-archive-keyring
+Version: 1.7.0-2
+Architecture: all
+Maintainer: AjaiCore Project <archive@on-your-own.invalid>
+Depends: apt (>= 2.0)
+Breaks: on-your-own-archive-keyring (<< 1.7.0-2~)
+Replaces: on-your-own-archive-keyring (<< 1.7.0-2~)
+Provides: on-your-own-archive-keyring
+Filename: pool/main/o/ajaicore-archive-keyring/ajaicore-archive-keyring_1.7.0-2_all.deb
+Size: 3934
+MD5sum: 9f0c7f393e7d1e9933f94e9718cfbe37
+SHA1: 76e1d26a14a15a5eb1f1b887bf827aeb35fa22f5
+SHA256: d7d1df5a81a3f716ee4be0985f9e1c1c3ae050f4ca392a7a8b1464ba0c232184
+Section: admin
+Priority: optional
+Homepage: https://github.com/bajai7457-ux/on-my-own
+Description: Signed APT archive keyring and repository for AjaiCore
+ Installs the public GPG archive signing key and deb822 APT source for AjaiCore updates on GitHub Pages. Preserves existing keyring/source paths for seamless upgrades.
+
+Package: ajaicore-branding
+Version: 1.7.0-2
+Architecture: all
+Maintainer: AjaiCore Project <archive@on-your-own.invalid>
+Depends: base-files
+Breaks: on-your-own-branding (<< 1.7.0-2~)
+Replaces: on-your-own-branding (<< 1.7.0-2~)
+Provides: on-your-own-branding
+Filename: pool/main/o/ajaicore-branding/ajaicore-branding_1.7.0-2_all.deb
+Size: 1734842
+MD5sum: ffa0c93aa91e9eac749cc3d5d007856a
+SHA1: 49b48baebc2fb970ce8b30aff03293a4d255c3fd
+SHA256: 12ba474225597ad9de74275b937a31f0e4df202f628856c47a8aefb9e887d194
+Section: admin
+Priority: optional
+Homepage: https://github.com/bajai7457-ux/on-my-own
+Description: OS branding, wallpapers, icons, Plymouth, and Calamares theme for AjaiCore
+ Provides AjaiCore logos, wallpapers, Plymouth splash, Calamares theme, and /usr/local/sbin/ajaicore-apply-branding (persisted across base-files upgrades). Keeps compatibility symlinks for existing wallpaper and icon references.
+
+Package: ajaicore-meta
+Version: 1.7.0-2
+Architecture: all
+Maintainer: AjaiCore Project <archive@on-your-own.invalid>
+Depends: ajaicore-archive-keyring (= 1.7.0-2), ajaicore-scripts (= 1.7.0-2), ajaicore-settings (= 1.7.0-2), ajaicore-branding (= 1.7.0-2)
+Breaks: on-your-own-meta (<< 1.7.0-2~)
+Replaces: on-your-own-meta (<< 1.7.0-2~)
+Filename: pool/main/o/ajaicore-meta/ajaicore-meta_1.7.0-2_all.deb
+Size: 706
+MD5sum: a0d349c7eee6dd446b63e201c0804d91
+SHA1: 6a2370e584c91a0eb362ed0d5f2dc86f9c78bfea
+SHA256: d59f5a5136ceb7e25a5cd28edfca36d424f00cbf902a1593019c1155f85c6f4c
+Section: metapackages
+Priority: optional
+Homepage: https://github.com/bajai7457-ux/on-my-own
+Description: AjaiCore Linux distribution packages (meta package)
+ Keeps all AjaiCore scripts, default settings, branding, and APT archive keyring synchronized and updated via apt.
+
+Package: ajaicore-scripts
+Version: 1.7.0-2
+Architecture: all
+Maintainer: AjaiCore Project <archive@on-your-own.invalid>
+Depends: python3, python3-gi, gir1.2-gtk-3.0, desktop-file-utils, libnotify-bin, curl
+Breaks: on-your-own-scripts (<< 1.7.0-2~)
+Replaces: on-your-own-scripts (<< 1.7.0-2~)
+Provides: on-your-own-scripts
+Filename: pool/main/o/ajaicore-scripts/ajaicore-scripts_1.7.0-2_all.deb
+Size: 34234
+MD5sum: 5808e9e57527dbbb99914fcce0c7c295
+SHA1: 74af6a7ba4f0102c7325250b2841fa4cea0a48cf
+SHA256: d2cff1404e1e7a20b683131709f2ff653ec61e25af96feac01c58cd4d7a8137f
+Section: admin
+Priority: optional
+Homepage: https://github.com/bajai7457-ux/on-my-own
+Description: Helper scripts, Welcome app, and Proton Windows integration for AjaiCore
+ Provides ajaicore-run-exe, ajaicore-windows-apps, the Welcome app, GPU/NVIDIA helpers, desktop switcher, VLC launcher, and offline installer check. Keeps backward-compatible oyo-* symlinks and never touches user files or Proton prefixes under /home.
+
+Package: ajaicore-settings
+Version: 1.7.0-2
+Architecture: all
+Maintainer: AjaiCore Project <archive@on-your-own.invalid>
+Depends: ajaicore-scripts (>= 1.7.0-2)
+Breaks: on-your-own-settings (<< 1.7.0-2~)
+Replaces: on-your-own-settings (<< 1.7.0-2~)
+Provides: on-your-own-settings
+Filename: pool/main/o/ajaicore-settings/ajaicore-settings_1.7.0-2_all.deb
+Size: 4162
+MD5sum: cdd9e1821852a5c741d93b502ee1fe8a
+SHA1: f89a88a1cd0fb3fef8ac2b524a6ea09810c144ac
+SHA256: dfc6562f502314afabcf9d4425b3a1ff3931fa4f2df0ec2f50a7f6c3cfe3f616
+Section: admin
+Priority: optional
+Homepage: https://github.com/bajai7457-ux/on-my-own
+Description: Default desktop and system settings for AjaiCore (COSMIC)
+ Provides /etc/skel defaults (including Super tap for App Library and Super+Space for Launcher), GTK defaults, and system drop-ins. All /etc files are conffiles and upgrades never overwrite user settings in /home.
+
 Package: on-your-own-archive-keyring
 Version: 1.5.9-1
 Architecture: all
@@ -109,6 +203,23 @@ Priority: optional
 Homepage: https://github.com/bajai7457-ux/on-my-own
 Description: Signed APT archive keyring and repository for Ajai core
  Installs the public GPG archive signing key and deb822 APT source for Ajai core updates on GitHub Pages.
+
+Package: on-your-own-archive-keyring
+Version: 1.7.0-2
+Architecture: all
+Maintainer: AjaiCore Project <archive@on-your-own.invalid>
+Depends: ajaicore-archive-keyring (= 1.7.0-2)
+Filename: pool/main/o/on-your-own-archive-keyring/on-your-own-archive-keyring_1.7.0-2_all.deb
+Size: 670
+MD5sum: 11fde6f70269bf35d6f089b30a4fabe9
+SHA1: dd1b9abded43442d929e3c40d6f380e63cb3d18a
+SHA256: 386f44c5252ae4e5166a629e8b9f1e873588753644728ce3e01b77d9cceb9ad4
+Section: oldlibs
+Priority: optional
+Homepage: https://github.com/bajai7457-ux/on-my-own
+Description: Transitional package (on-your-own-archive-keyring -> ajaicore-archive-keyring)
+ This empty transitional package upgrades existing On Your Own installs
+ cleanly to AjaiCore (ajaicore-archive-keyring). It can be safely removed after upgrading.
 
 Package: on-your-own-branding
 Version: 1.5.9-1
@@ -222,6 +333,23 @@ Homepage: https://github.com/bajai7457-ux/on-my-own
 Description: OS branding, wallpapers, icons, Plymouth, and Calamares theme for Ajai core
  Provides Ajai core logos, wallpapers, Plymouth splash, Calamares theme, and /usr/local/sbin/oyo-apply-branding (persisted across base-files upgrades).
 
+Package: on-your-own-branding
+Version: 1.7.0-2
+Architecture: all
+Maintainer: AjaiCore Project <archive@on-your-own.invalid>
+Depends: ajaicore-branding (= 1.7.0-2)
+Filename: pool/main/o/on-your-own-branding/on-your-own-branding_1.7.0-2_all.deb
+Size: 672
+MD5sum: 2ecc3fccedbca5f838ac1819ec2fecb4
+SHA1: 91f8f722044914b417e6c7b5285c1bc2e392ebb3
+SHA256: 951c93769c6bb648630aa019885b54fe01efca04aa2a3aaf107a9f20d6adec25
+Section: oldlibs
+Priority: optional
+Homepage: https://github.com/bajai7457-ux/on-my-own
+Description: Transitional package (on-your-own-branding -> ajaicore-branding)
+ This empty transitional package upgrades existing On Your Own installs
+ cleanly to AjaiCore (ajaicore-branding). It can be safely removed after upgrading.
+
 Package: on-your-own-meta
 Version: 1.5.9-1
 Architecture: all
@@ -333,6 +461,23 @@ Priority: optional
 Homepage: https://github.com/bajai7457-ux/on-my-own
 Description: Ajai core Linux distribution packages (meta package)
  Keeps all Ajai core scripts, default settings, branding, and APT archive keyring synchronized and updated via apt.
+
+Package: on-your-own-meta
+Version: 1.7.0-2
+Architecture: all
+Maintainer: AjaiCore Project <archive@on-your-own.invalid>
+Depends: ajaicore-meta (= 1.7.0-2)
+Filename: pool/main/o/on-your-own-meta/on-your-own-meta_1.7.0-2_all.deb
+Size: 666
+MD5sum: af6769354f429f788004f2ea749bf1dc
+SHA1: f3eb3f26022061d1328edd8d3fbd423e61580bc1
+SHA256: ef361e558416ba32b28dd3ec20e045244f11eef9a925a482bf3d48fdc320a44c
+Section: oldlibs
+Priority: optional
+Homepage: https://github.com/bajai7457-ux/on-my-own
+Description: Transitional package (on-your-own-meta -> ajaicore-meta)
+ This empty transitional package upgrades existing On Your Own installs
+ cleanly to AjaiCore (ajaicore-meta). It can be safely removed after upgrading.
 
 Package: on-your-own-scripts
 Version: 1.5.9-1
@@ -446,6 +591,23 @@ Homepage: https://github.com/bajai7457-ux/on-my-own
 Description: Helper scripts, Welcome app, and Proton Windows integration for Ajai core
  Provides oyo-run-exe, oyo-windows-apps, the Welcome app, GPU/NVIDIA helpers, desktop manager, VLC launcher, and offline installer readiness check. Never modifies files under /home.
 
+Package: on-your-own-scripts
+Version: 1.7.0-2
+Architecture: all
+Maintainer: AjaiCore Project <archive@on-your-own.invalid>
+Depends: ajaicore-scripts (= 1.7.0-2)
+Filename: pool/main/o/on-your-own-scripts/on-your-own-scripts_1.7.0-2_all.deb
+Size: 670
+MD5sum: e1212d0e50c762a40157c8b3b986f1f1
+SHA1: d1bf8f508a05314dbf9940bcea9757da572fa151
+SHA256: f5629c5cafab2d2b5aa3b6a78fdc8a670a370c87b60271521ac1073d33c80a9d
+Section: oldlibs
+Priority: optional
+Homepage: https://github.com/bajai7457-ux/on-my-own
+Description: Transitional package (on-your-own-scripts -> ajaicore-scripts)
+ This empty transitional package upgrades existing On Your Own installs
+ cleanly to AjaiCore (ajaicore-scripts). It can be safely removed after upgrading.
+
 Package: on-your-own-settings
 Version: 1.5.9-1
 Architecture: all
@@ -557,4 +719,21 @@ Priority: optional
 Homepage: https://github.com/bajai7457-ux/on-my-own
 Description: Default desktop and system settings for Ajai core (COSMIC)
  Provides /etc/skel defaults (including Super tap for App Library and Super+Space for Launcher), GTK defaults, and system drop-ins. All /etc files are conffiles and upgrades never overwrite user settings in /home.
+
+Package: on-your-own-settings
+Version: 1.7.0-2
+Architecture: all
+Maintainer: AjaiCore Project <archive@on-your-own.invalid>
+Depends: ajaicore-settings (= 1.7.0-2)
+Filename: pool/main/o/on-your-own-settings/on-your-own-settings_1.7.0-2_all.deb
+Size: 670
+MD5sum: c0a2ae4f42957984e3673f703769cee1
+SHA1: f36f07d17db8d6d6bb2bd8e97191fd59015fef16
+SHA256: 522827a29924f5c38f14a2d3c8f6acc30c9cd37fbdd7513940c8ef4ea3761c6a
+Section: oldlibs
+Priority: optional
+Homepage: https://github.com/bajai7457-ux/on-my-own
+Description: Transitional package (on-your-own-settings -> ajaicore-settings)
+ This empty transitional package upgrades existing On Your Own installs
+ cleanly to AjaiCore (ajaicore-settings). It can be safely removed after upgrading.
 
