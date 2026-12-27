@@ -93,19 +93,32 @@ jobs:
           timeout 480 /usr/local/bin/ajaicore-run-exe "$HOME/Downloads/My Installers/7z2409-x64.exe" /S > /tmp/pre_7z.out 2>&1
           RC_PRE7Z=$?
           p "PRE_7Z_INST_RC=$RC_PRE7Z"
+          if [ "$RC_PRE7Z" -ne 0 ]; then
+            p "--- PRE_7Z FIRST TRY LOG ---"
+            ls -1t "$HOME/.local/state/on-your-own/exe-launcher/"*.log 2>/dev/null | head -n 1 | xargs -r tail -n 30 | log
+            mkdir -p "$HOME/.local/share/Steam/compatibilitytools.d"
+            curl -fsSL "https://github.com/Open-Wine-Components/umu-proton/releases/download/UMU-Proton-11.0-2e/UMU-Proton-11.0-2e-x86_64.tar.gz" \
+              | tar -xz -C "$HOME/.local/share/Steam/compatibilitytools.d" 2>&1 | tail -n 5 | log || true
+            PP="$(ls -d "$HOME/.local/share/Steam/compatibilitytools.d"/UMU-Proton* 2>/dev/null | head -n 1 || true)"
+            if [ -n "$PP" ]; then
+              OYO_PROTONPATH="$PP" timeout 360 /usr/local/bin/ajaicore-run-exe "$HOME/Downloads/My Installers/7z2409-x64.exe" /S > /tmp/pre_7z2.out 2>&1
+              RC_PRE7Z=$?
+              p "PRE_7Z_INST_RETRY_RC=$RC_PRE7Z"
+            fi
+          fi
 
           OLD_DESK="$(ls -1 "$HOME/.local/share/applications/oyo-win-"*.desktop 2>/dev/null | head -n 1 || true)"
-          SEVENZ_PFX="$(grep '^X-OYO-Prefix=' "$OLD_DESK" | cut -d= -f2-)"
+          SEVENZ_PFX="$(grep '^X-OYO-Prefix=' "$OLD_DESK" 2>/dev/null | cut -d= -f2- || true)"
           p "--- OLD 1.7.0-2 7-Zip .desktop ---"
-          cat "$OLD_DESK" | log
+          [ -n "$OLD_DESK" ] && cat "$OLD_DESK" | log || p "OLD_DESK_MISSING"
 
           # Seed a previously-broken Windows app entry in a path WITH spaces, double-quoted args,
-          # custom Work Dir, old oyo-run-exe, missing Path=, and accidental trailing /pfx!
+          # old oyo-run-exe, missing Path=, and accidental trailing /pfx (symlink to .)!
           BROKEN_PFX="$HOME/.local/share/oyo-exe-prefixes/my broken app-deadbeef1234"
-          mkdir -p "$BROKEN_PFX/pfx/drive_c/Program Files/My Broken App" "$BROKEN_PFX/pfx/drive_c/Program Files/My Broken App/Work Dir"
-          cp /mnt/space_app.exe "$BROKEN_PFX/pfx/drive_c/Program Files/My Broken App/My Space App.exe"
+          mkdir -p "$BROKEN_PFX/drive_c/Program Files/My Broken App"
+          ln -sfn . "$BROKEN_PFX/pfx"
+          cp /mnt/space_app.exe "$BROKEN_PFX/drive_c/Program Files/My Broken App/My Space App.exe"
           BROKEN_EXE="$BROKEN_PFX/pfx/drive_c/Program Files/My Broken App/My Space App.exe"
-          BROKEN_WD="$BROKEN_PFX/pfx/drive_c/Program Files/My Broken App/Work Dir"
           # Simulate old 1.7.0-2 broken .desktop (no Path=, no --workdir, oyo-run-exe, double-quoted args, trailing /pfx)
           BROKEN_DESK="$HOME/.local/share/applications/oyo-win-my-broken-app-deadbeef1234.desktop"
           cat <<DEOF > "$BROKEN_DESK"
@@ -139,18 +152,9 @@ jobs:
               "uninstall_cmd": ""
           }, open(out, "w"), indent=2)
           PY
-          # Copy 7-Zip's already-downloaded runtime setup marker (prefix already exists; copy real proton path via symlinks if needed)
-          ln -sfn "$SEVENZ_PFX/pfx" "$BROKEN_PFX/pfx_ref" 2>/dev/null || true
-
-          # Remove accidental /pfx real dir and symlink it -> . so it matches real umu-launcher layout,
-          # while testing a broken .desktop that passed .../pfx!
-          mv "$BROKEN_PFX/pfx/drive_c" "$BROKEN_PFX/drive_c"
-          rm -rf "$BROKEN_PFX/pfx"
-          ln -s . "$BROKEN_PFX/pfx"
 
           p "=== STEP 2: UPGRADE VIA sudo apt update && sudo apt upgrade (NO full-upgrade!) ==="
           sudo sh -c 'echo "deb [trusted=yes] file:/mnt/repo forky main" > /etc/apt/sources.list.d/ajaicore-1703-test.list'
-          # Restrict update strictly to test repo + report any held-back packages cleanly
           sudo apt-get update -o Dir::Etc::sourcelist="sources.list.d/ajaicore-1703-test.list" -o Dir::Etc::sourceparts="-" -o APT::Get::List-Cleanup="0" > /tmp/apt_upd.log 2>&1
           RC_UPD=$?
           sudo DEBIAN_FRONTEND=noninteractive apt-get upgrade -y -o Dir::Etc::sourcelist="sources.list.d/ajaicore-1703-test.list" -o Dir::Etc::sourceparts="-" > /tmp/apt_upg.log 2>&1
@@ -164,49 +168,74 @@ jobs:
           p "=== STEP 3: CHECK AUTOMATIC POSTINST REPAIR & OWNERSHIP ==="
           ls -la "$HOME/.local/share/applications/"oyo-win-*.desktop 2>&1 | log
           p "--- REPAIRED 7-Zip .desktop ---"
-          cat "$OLD_DESK" | log
-          desktop-file-validate "$OLD_DESK" 2>&1 | log && p "DFV_7ZIP=OK" || p "DFV_7ZIP=FAIL"
+          if [ -n "$OLD_DESK" ] && [ -f "$OLD_DESK" ]; then
+            cat "$OLD_DESK" | log
+            desktop-file-validate "$OLD_DESK" 2>&1 | log && p "DFV_7ZIP=OK" || p "DFV_7ZIP=FAIL"
+          else
+            p "DFV_7ZIP=MISSING"
+          fi
           p "--- REPAIRED BROKEN SPACE-PATH .desktop ---"
           cat "$BROKEN_DESK" | log
           desktop-file-validate "$BROKEN_DESK" 2>&1 | log && p "DFV_BROKEN=OK" || p "DFV_BROKEN=FAIL"
+
+          # Verify repair stripped trailing /pfx even though pfx is a symlink to .!
+          if grep -qE '^X-OYO-Prefix=.*/pfx$' "$BROKEN_DESK"; then
+            p "PFX_STRIPPED=FAIL"
+          else
+            p "PFX_STRIPPED=OK"
+          fi
 
           # Verify repair ran as user (NOT root!)
           BAD_OWN="$(find "$HOME/.local/share/applications" "$HOME/.local/share/on-your-own/windows-apps" -user root 2>/dev/null | wc -l)"
           p "ROOT_OWNED_FILES_IN_HOME=$BAD_OWN"
 
+          LOCAL_PROTON="$(ls -d "$HOME/.local/share/Steam/compatibilitytools.d"/UMU-Proton* 2>/dev/null | head -n 1 || true)"
+          p "LOCAL_PROTON=${LOCAL_PROTON:-none}"
+
           p "=== STEP 4: LAUNCH PREVIOUSLY BROKEN 7-Zip VIA gio launch (same prefix, own folder) ==="
-          BEFORE_LOG="$(ls -1t "$HOME/.local/state/on-your-own/exe-launcher/"*.log 2>/dev/null | head -n 1 || true)"
-          DISPLAY="${DISPLAY:-:0}" WAYLAND_DISPLAY="${WAYLAND_DISPLAY:-wayland-1}" XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/1000}" \
-            gio launch "$OLD_DESK" > /tmp/gio_7z.out 2>&1 &
-          sleep 10
-          AFTER_LOG="$(ls -1t "$HOME/.local/state/on-your-own/exe-launcher/"*.log 2>/dev/null | head -n 1 || true)"
-          p "7Z_NEW_LOG=$AFTER_LOG"
-          grep -E "^(Executable|WorkDir|Prefix|ProtonPath):" "$AFTER_LOG" 2>&1 | log
-          pgrep -af "7zFM\.exe" 2>&1 | log || p "7ZFM_PROC=MISSING"
-          pkill -f "7zFM\.exe" 2>/dev/null || true
-          sleep 2
+          if [ -n "$OLD_DESK" ] && [ -f "$OLD_DESK" ]; then
+            BEFORE_LOG="$(ls -1t "$HOME/.local/state/on-your-own/exe-launcher/"*.log 2>/dev/null | head -n 1 || true)"
+            DISPLAY="${DISPLAY:-:0}" WAYLAND_DISPLAY="${WAYLAND_DISPLAY:-wayland-1}" XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/1000}" \
+              gio launch "$OLD_DESK" > /tmp/gio_7z.out 2>&1 &
+            for _ in $(seq 1 25); do
+              if pgrep -f "7zFM\.exe" >/dev/null 2>&1; then break; fi
+              sleep 2
+            done
+            AFTER_LOG="$(ls -1t "$HOME/.local/state/on-your-own/exe-launcher/"7zfm-*.log 2>/dev/null | head -n 1 || true)"
+            p "7Z_NEW_LOG=${AFTER_LOG:-none}"
+            [ -n "$AFTER_LOG" ] && grep -E "^(Executable|WorkDir|Prefix|ProtonPath):" "$AFTER_LOG" 2>&1 | log
+            pgrep -af "7zFM\.exe" 2>&1 | log || p "7ZFM_PROC=MISSING"
+            pkill -f "7zFM\.exe" 2>/dev/null || true
+            sleep 2
+          fi
 
           p "=== STEP 5: LAUNCH PREVIOUSLY BROKEN SPACE-PATH APP VIA gio launch ==="
-          # Reuse the already-downloaded Proton path from 7-Zip's prefix so test stays fast & deterministic
-          if [ -f "$SEVENZ_PFX/.ajaicore-proton-path" ]; then
-            cp "$SEVENZ_PFX/.ajaicore-proton-path" "$BROKEN_PFX/.ajaicore-proton-path"
+          if [ -n "$LOCAL_PROTON" ]; then
+            printf '%s\n' "$LOCAL_PROTON" > "$BROKEN_PFX/.ajaicore-proton-path"
           fi
           rm -f "$BROKEN_PFX/drive_c/Program Files/My Broken App/space_app_ran.txt"
           DISPLAY="${DISPLAY:-:0}" WAYLAND_DISPLAY="${WAYLAND_DISPLAY:-wayland-1}" XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/1000}" \
             gio launch "$BROKEN_DESK" > /tmp/gio_broken.out 2>&1 &
-          sleep 12
+          for _ in $(seq 1 45); do
+            if [ -s "$BROKEN_PFX/drive_c/Program Files/My Broken App/space_app_ran.txt" ]; then break; fi
+            sleep 2
+          done
           p "BROKEN_APP_MARKER:"
           cat "$BROKEN_PFX/drive_c/Program Files/My Broken App/space_app_ran.txt" 2>&1 | log || p "BROKEN_MARKER=MISSING"
           B_LOG="$(ls -1t "$HOME/.local/state/on-your-own/exe-launcher/"my-space-app*.log 2>/dev/null | head -n 1 || true)"
-          grep -E "^(Executable|WorkDir|Prefix|ProtonPath|ExtraArgs|INFO: Exited):" "$B_LOG" 2>&1 | log
+          [ -n "$B_LOG" ] && grep -E "^(Executable|WorkDir|Prefix|ProtonPath|ExtraArgs|INFO: Exited|ERROR:)" "$B_LOG" 2>&1 | log
+          if [ ! -s "$BROKEN_PFX/drive_c/Program Files/My Broken App/space_app_ran.txt" ] && [ -n "$B_LOG" ]; then
+            p "--- BROKEN LOG TAIL ---"
+            tail -n 30 "$B_LOG" | log
+          fi
 
           p "=== STEP 6: NEWLY INSTALLED WINDOWS APP (PATH WITH SPACES + REAL .lnk WITH CUSTOM WORKDIR & QUOTED ARGS) ==="
           NEW_PFX="$HOME/.local/share/oyo-exe-prefixes/new space app-cafebabe5678"
           mkdir -p "$NEW_PFX/drive_c/Program Files/New Space App/Sub Bin" "$NEW_PFX/drive_c/Program Files/New Space App/App Data"
           mkdir -p "$NEW_PFX/drive_c/ProgramData/Microsoft/Windows/Start Menu/Programs/New Space App"
-          ln -s . "$NEW_PFX/pfx"
+          ln -sfn . "$NEW_PFX/pfx"
           cp /mnt/space_app.exe "$NEW_PFX/drive_c/Program Files/New Space App/Sub Bin/New Space App.exe"
-          [ -f "$SEVENZ_PFX/.ajaicore-proton-path" ] && cp "$SEVENZ_PFX/.ajaicore-proton-path" "$NEW_PFX/.ajaicore-proton-path"
+          [ -n "$LOCAL_PROTON" ] && printf '%s\n' "$LOCAL_PROTON" > "$NEW_PFX/.ajaicore-proton-path"
 
           python3 - "$NEW_PFX/drive_c/ProgramData/Microsoft/Windows/Start Menu/Programs/New Space App/New Space App.lnk" <<'PY'
           import struct, sys
@@ -239,9 +268,18 @@ jobs:
           rm -f "$NEW_PFX/drive_c/Program Files/New Space App/App Data/space_app_ran.txt"
           DISPLAY="${DISPLAY:-:0}" WAYLAND_DISPLAY="${WAYLAND_DISPLAY:-wayland-1}" XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/1000}" \
             gio launch "$NEW_DESK" > /tmp/gio_new.out 2>&1 &
-          sleep 12
+          for _ in $(seq 1 45); do
+            if [ -s "$NEW_PFX/drive_c/Program Files/New Space App/App Data/space_app_ran.txt" ]; then break; fi
+            sleep 2
+          done
           p "NEW_APP_MARKER:"
           cat "$NEW_PFX/drive_c/Program Files/New Space App/App Data/space_app_ran.txt" 2>&1 | log || p "NEW_MARKER=MISSING"
+          N_LOG="$(ls -1t "$HOME/.local/state/on-your-own/exe-launcher/"new-space-app*.log 2>/dev/null | head -n 1 || true)"
+          [ -n "$N_LOG" ] && grep -E "^(Executable|WorkDir|Prefix|ProtonPath|ExtraArgs|INFO: Exited|ERROR:)" "$N_LOG" 2>&1 | log
+          if [ ! -s "$NEW_PFX/drive_c/Program Files/New Space App/App Data/space_app_ran.txt" ] && [ -n "$N_LOG" ]; then
+            p "--- NEW LOG TAIL ---"
+            tail -n 30 "$N_LOG" | log
+          fi
 
           p "=== STEP 7: VERIFY ERROR NOTIFICATION + LOG ON FAILURE ==="
           mkdir -p /tmp/fakebin

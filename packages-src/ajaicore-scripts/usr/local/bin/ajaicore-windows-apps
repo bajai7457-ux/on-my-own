@@ -680,9 +680,15 @@ def _split_windows_args(args: str) -> list:
 
 
 def _normalize_prefix_dir(prefix: Path) -> Path:
-    """Strip an accidental trailing non-symlink /pfx so umu-run never creates pfx/pfx."""
+    """Strip an accidental trailing /pfx (dir or symlink to .) so umu-run never creates pfx/pfx."""
     p = Path(os.path.abspath(str(prefix)))
-    if p.name.lower() == "pfx" and not p.is_symlink() and p.parent != p:
+    if p.name.lower() == "pfx" and p.parent != p:
+        if p.is_symlink():
+            try:
+                if Path(os.path.realpath(str(p))) == Path(os.path.realpath(str(p.parent))):
+                    return p.parent
+            except OSError:
+                pass
         if (p / "drive_c").is_dir() or (p.parent / "pfx" / "drive_c").is_dir():
             return p.parent
     return p

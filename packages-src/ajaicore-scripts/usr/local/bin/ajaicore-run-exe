@@ -143,10 +143,13 @@ LOG_FILE="${LOG_DIR}/${SAFE_NAME}-${PATH_HASH}-${STAMP}.log"
 
 if [ -n "$CUSTOM_PREFIX" ]; then
     PREFIX_DIR="$CUSTOM_PREFIX"
-    # Normalize accidental trailing /pfx so umu-run never creates a nested empty pfx/pfx.
-    if [ "$(basename -- "$PREFIX_DIR")" = "pfx" ] && [ -d "$PREFIX_DIR" ] && [ ! -L "$PREFIX_DIR" ]; then
+    # Normalize accidental trailing /pfx (real dir or umu symlink to .) so umu-run never creates pfx/pfx.
+    if [ "$(basename -- "$PREFIX_DIR")" = "pfx" ]; then
         PARENT_PFX="$(dirname -- "$PREFIX_DIR")"
-        if [ -d "$PARENT_PFX/pfx/drive_c" ] || [ -d "$PREFIX_DIR/drive_c" ]; then
+        if [ -L "$PREFIX_DIR" ] && [ "$(realpath -- "$PREFIX_DIR" 2>/dev/null || true)" = "$(realpath -- "$PARENT_PFX" 2>/dev/null || true)" ]; then
+            echo "INFO: Normalized symlink --prefix from $PREFIX_DIR to $PARENT_PFX" >> "$LOG_FILE"
+            PREFIX_DIR="$PARENT_PFX"
+        elif [ -d "$PREFIX_DIR" ] && { [ -d "$PARENT_PFX/pfx/drive_c" ] || [ -d "$PREFIX_DIR/drive_c" ]; }; then
             echo "INFO: Normalized --prefix from $PREFIX_DIR to $PARENT_PFX" >> "$LOG_FILE"
             PREFIX_DIR="$PARENT_PFX"
         fi
