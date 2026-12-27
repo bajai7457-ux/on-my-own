@@ -17,6 +17,25 @@ Homepage: https://github.com/bajai7457-ux/on-my-own
 Description: Signed APT archive keyring and repository for AjaiCore
  Installs the public GPG archive signing key and deb822 APT source for AjaiCore updates on GitHub Pages. Preserves existing keyring/source paths for seamless upgrades.
 
+Package: ajaicore-archive-keyring
+Version: 1.7.0-3
+Architecture: all
+Maintainer: AjaiCore Project <archive@on-your-own.invalid>
+Depends: apt (>= 2.0)
+Breaks: on-your-own-archive-keyring (<< 1.7.0-3~)
+Replaces: on-your-own-archive-keyring (<< 1.7.0-3~)
+Provides: on-your-own-archive-keyring
+Filename: pool/main/o/ajaicore-archive-keyring/ajaicore-archive-keyring_1.7.0-3_all.deb
+Size: 3934
+MD5sum: e2ae07e15583d9e6f12d0668b2b23faa
+SHA1: 4752d126d7fa2b5962e4a680585373463ed44586
+SHA256: 5bd8720743bd1b269e7359205d8a209eaa4507f75aa4c46ad2d0cfddb2c46a3a
+Section: admin
+Priority: optional
+Homepage: https://github.com/bajai7457-ux/on-my-own
+Description: Signed APT archive keyring and repository for AjaiCore
+ Installs the public GPG archive signing key and deb822 APT source for AjaiCore updates on GitHub Pages. Preserves existing keyring/source paths for seamless upgrades.
+
 Package: ajaicore-branding
 Version: 1.7.0-2
 Architecture: all
@@ -36,6 +55,25 @@ Homepage: https://github.com/bajai7457-ux/on-my-own
 Description: OS branding, wallpapers, icons, Plymouth, and Calamares theme for AjaiCore
  Provides AjaiCore logos, wallpapers, Plymouth splash, Calamares theme, and /usr/local/sbin/ajaicore-apply-branding (persisted across base-files upgrades). Keeps compatibility symlinks for existing wallpaper and icon references.
 
+Package: ajaicore-branding
+Version: 1.7.0-3
+Architecture: all
+Maintainer: AjaiCore Project <archive@on-your-own.invalid>
+Depends: base-files
+Breaks: on-your-own-branding (<< 1.7.0-3~)
+Replaces: on-your-own-branding (<< 1.7.0-3~)
+Provides: on-your-own-branding
+Filename: pool/main/o/ajaicore-branding/ajaicore-branding_1.7.0-3_all.deb
+Size: 1734764
+MD5sum: 7dbb633c7aadb0a326c27aff25fa32e7
+SHA1: 358f0894e6b1fb74cae2c4f4d02652e630b0b98e
+SHA256: f5ac8c4332db4fe6f8971220c4d346824ac460a27c4e2824ee4fe5531e4dbdef
+Section: admin
+Priority: optional
+Homepage: https://github.com/bajai7457-ux/on-my-own
+Description: OS branding, wallpapers, icons, Plymouth, and Calamares theme for AjaiCore
+ Provides AjaiCore logos, wallpapers, Plymouth splash, Calamares theme, and /usr/local/sbin/ajaicore-apply-branding (persisted across base-files upgrades). Keeps compatibility symlinks for existing wallpaper and icon references.
+
 Package: ajaicore-meta
 Version: 1.7.0-2
 Architecture: all
@@ -48,6 +86,24 @@ Size: 706
 MD5sum: a0d349c7eee6dd446b63e201c0804d91
 SHA1: 6a2370e584c91a0eb362ed0d5f2dc86f9c78bfea
 SHA256: d59f5a5136ceb7e25a5cd28edfca36d424f00cbf902a1593019c1155f85c6f4c
+Section: metapackages
+Priority: optional
+Homepage: https://github.com/bajai7457-ux/on-my-own
+Description: AjaiCore Linux distribution packages (meta package)
+ Keeps all AjaiCore scripts, default settings, branding, and APT archive keyring synchronized and updated via apt.
+
+Package: ajaicore-meta
+Version: 1.7.0-3
+Architecture: all
+Maintainer: AjaiCore Project <archive@on-your-own.invalid>
+Depends: ajaicore-archive-keyring (= 1.7.0-3), ajaicore-scripts (= 1.7.0-3), ajaicore-settings (= 1.7.0-3), ajaicore-branding (= 1.7.0-3)
+Breaks: on-your-own-meta (<< 1.7.0-3~)
+Replaces: on-your-own-meta (<< 1.7.0-3~)
+Filename: pool/main/o/ajaicore-meta/ajaicore-meta_1.7.0-3_all.deb
+Size: 708
+MD5sum: c095959fa3af985818e9d450c7326809
+SHA1: b1775b3581fee80ca9abf386ecb3e998565c5154
+SHA256: 60e84c067e0d7ee8510f427b34b491b5c0da546fa38aaa2e4a7cab18f05fdbaa
 Section: metapackages
 Priority: optional
 Homepage: https://github.com/bajai7457-ux/on-my-own
@@ -73,6 +129,25 @@ Homepage: https://github.com/bajai7457-ux/on-my-own
 Description: Helper scripts, Welcome app, and Proton Windows integration for AjaiCore
  Provides ajaicore-run-exe, ajaicore-windows-apps, the Welcome app, GPU/NVIDIA helpers, desktop switcher, VLC launcher, and offline installer check. Keeps backward-compatible oyo-* symlinks and never touches user files or Proton prefixes under /home.
 
+Package: ajaicore-scripts
+Version: 1.7.0-3
+Architecture: all
+Maintainer: AjaiCore Project <archive@on-your-own.invalid>
+Depends: python3, python3-gi, gir1.2-gtk-3.0, desktop-file-utils, libnotify-bin, curl
+Breaks: on-your-own-scripts (<< 1.7.0-3~)
+Replaces: on-your-own-scripts (<< 1.7.0-3~)
+Provides: on-your-own-scripts
+Filename: pool/main/o/ajaicore-scripts/ajaicore-scripts_1.7.0-3_all.deb
+Size: 39622
+MD5sum: bb32e954751296480de8b4376b06bf36
+SHA1: 39f733dc11e097929e004c91ae08dfb11f9cd7aa
+SHA256: 501bcf0be7faa31937787b8aa13cf7f865d5a07fdaee034048a1b775a468adfc
+Section: admin
+Priority: optional
+Homepage: https://github.com/bajai7457-ux/on-my-own
+Description: Helper scripts, Welcome app, and Proton Windows integration for AjaiCore
+ Provides ajaicore-run-exe, ajaicore-windows-apps, the Welcome app, GPU/NVIDIA helpers, desktop switcher, VLC launcher, and offline installer check. Keeps backward-compatible oyo-* symlinks and never touches user files or Proton prefixes under /home.
+
 Package: ajaicore-settings
 Version: 1.7.0-2
 Architecture: all
@@ -86,6 +161,25 @@ Size: 4162
 MD5sum: cdd9e1821852a5c741d93b502ee1fe8a
 SHA1: f89a88a1cd0fb3fef8ac2b524a6ea09810c144ac
 SHA256: dfc6562f502314afabcf9d4425b3a1ff3931fa4f2df0ec2f50a7f6c3cfe3f616
+Section: admin
+Priority: optional
+Homepage: https://github.com/bajai7457-ux/on-my-own
+Description: Default desktop and system settings for AjaiCore (COSMIC)
+ Provides /etc/skel defaults (including Super tap for App Library and Super+Space for Launcher), GTK defaults, and system drop-ins. All /etc files are conffiles and upgrades never overwrite user settings in /home.
+
+Package: ajaicore-settings
+Version: 1.7.0-3
+Architecture: all
+Maintainer: AjaiCore Project <archive@on-your-own.invalid>
+Depends: ajaicore-scripts (>= 1.7.0-3)
+Breaks: on-your-own-settings (<< 1.7.0-3~)
+Replaces: on-your-own-settings (<< 1.7.0-3~)
+Provides: on-your-own-settings
+Filename: pool/main/o/ajaicore-settings/ajaicore-settings_1.7.0-3_all.deb
+Size: 4158
+MD5sum: 09a833a2416368c752486a8085e221a8
+SHA1: 2bdfd5f2f19aeeea14a10fc9c11afdcee8b0a2c6
+SHA256: 3ef52876d33ddec075d26a373355805e2f8af1c93d0fc5565b4c8c6a57c8be63
 Section: admin
 Priority: optional
 Homepage: https://github.com/bajai7457-ux/on-my-own
@@ -214,6 +308,23 @@ Size: 670
 MD5sum: 11fde6f70269bf35d6f089b30a4fabe9
 SHA1: dd1b9abded43442d929e3c40d6f380e63cb3d18a
 SHA256: 386f44c5252ae4e5166a629e8b9f1e873588753644728ce3e01b77d9cceb9ad4
+Section: oldlibs
+Priority: optional
+Homepage: https://github.com/bajai7457-ux/on-my-own
+Description: Transitional package (on-your-own-archive-keyring -> ajaicore-archive-keyring)
+ This empty transitional package upgrades existing On Your Own installs
+ cleanly to AjaiCore (ajaicore-archive-keyring). It can be safely removed after upgrading.
+
+Package: on-your-own-archive-keyring
+Version: 1.7.0-3
+Architecture: all
+Maintainer: AjaiCore Project <archive@on-your-own.invalid>
+Depends: ajaicore-archive-keyring (= 1.7.0-3)
+Filename: pool/main/o/on-your-own-archive-keyring/on-your-own-archive-keyring_1.7.0-3_all.deb
+Size: 674
+MD5sum: bb41169d19088bbdac4b21221901cd39
+SHA1: 00309e80e0593d06a33691f6a3c1828227eaeee7
+SHA256: 3e36c4fb708b36ab8521516e1218c8cb8713021277891d21ccfcb8d1fc18a49d
 Section: oldlibs
 Priority: optional
 Homepage: https://github.com/bajai7457-ux/on-my-own
@@ -350,6 +461,23 @@ Description: Transitional package (on-your-own-branding -> ajaicore-branding)
  This empty transitional package upgrades existing On Your Own installs
  cleanly to AjaiCore (ajaicore-branding). It can be safely removed after upgrading.
 
+Package: on-your-own-branding
+Version: 1.7.0-3
+Architecture: all
+Maintainer: AjaiCore Project <archive@on-your-own.invalid>
+Depends: ajaicore-branding (= 1.7.0-3)
+Filename: pool/main/o/on-your-own-branding/on-your-own-branding_1.7.0-3_all.deb
+Size: 672
+MD5sum: 35aa4967a0bfc54f130a9dec2e9de7fe
+SHA1: 5e5a3af5d380c364aee14b0b67b510483ddc097d
+SHA256: d6e92851392fdd4d2b253899f7b53120574619eb064b92227af4d21b34ce257b
+Section: oldlibs
+Priority: optional
+Homepage: https://github.com/bajai7457-ux/on-my-own
+Description: Transitional package (on-your-own-branding -> ajaicore-branding)
+ This empty transitional package upgrades existing On Your Own installs
+ cleanly to AjaiCore (ajaicore-branding). It can be safely removed after upgrading.
+
 Package: on-your-own-meta
 Version: 1.5.9-1
 Architecture: all
@@ -472,6 +600,23 @@ Size: 666
 MD5sum: af6769354f429f788004f2ea749bf1dc
 SHA1: f3eb3f26022061d1328edd8d3fbd423e61580bc1
 SHA256: ef361e558416ba32b28dd3ec20e045244f11eef9a925a482bf3d48fdc320a44c
+Section: oldlibs
+Priority: optional
+Homepage: https://github.com/bajai7457-ux/on-my-own
+Description: Transitional package (on-your-own-meta -> ajaicore-meta)
+ This empty transitional package upgrades existing On Your Own installs
+ cleanly to AjaiCore (ajaicore-meta). It can be safely removed after upgrading.
+
+Package: on-your-own-meta
+Version: 1.7.0-3
+Architecture: all
+Maintainer: AjaiCore Project <archive@on-your-own.invalid>
+Depends: ajaicore-meta (= 1.7.0-3)
+Filename: pool/main/o/on-your-own-meta/on-your-own-meta_1.7.0-3_all.deb
+Size: 670
+MD5sum: c7f42a8230fe9f0556267aecc4e27850
+SHA1: 5e34fc254754aab0fdf0c627e9c1fcf060236606
+SHA256: f429ec26e86613629a565a00dce139769ed1003c185109dc98eb8137e61ac51e
 Section: oldlibs
 Priority: optional
 Homepage: https://github.com/bajai7457-ux/on-my-own
@@ -608,6 +753,23 @@ Description: Transitional package (on-your-own-scripts -> ajaicore-scripts)
  This empty transitional package upgrades existing On Your Own installs
  cleanly to AjaiCore (ajaicore-scripts). It can be safely removed after upgrading.
 
+Package: on-your-own-scripts
+Version: 1.7.0-3
+Architecture: all
+Maintainer: AjaiCore Project <archive@on-your-own.invalid>
+Depends: ajaicore-scripts (= 1.7.0-3)
+Filename: pool/main/o/on-your-own-scripts/on-your-own-scripts_1.7.0-3_all.deb
+Size: 668
+MD5sum: 45d4b4c48362d9c60f15845faf14324a
+SHA1: 5fd962b16cf00fbb36ab2cd0829a25223726455f
+SHA256: a44e9514bd925d8bb70e24faae56048afb4b5dcacf9a3c2f61c6ac2f0ab0c640
+Section: oldlibs
+Priority: optional
+Homepage: https://github.com/bajai7457-ux/on-my-own
+Description: Transitional package (on-your-own-scripts -> ajaicore-scripts)
+ This empty transitional package upgrades existing On Your Own installs
+ cleanly to AjaiCore (ajaicore-scripts). It can be safely removed after upgrading.
+
 Package: on-your-own-settings
 Version: 1.5.9-1
 Architecture: all
@@ -730,6 +892,23 @@ Size: 670
 MD5sum: c0a2ae4f42957984e3673f703769cee1
 SHA1: f36f07d17db8d6d6bb2bd8e97191fd59015fef16
 SHA256: 522827a29924f5c38f14a2d3c8f6acc30c9cd37fbdd7513940c8ef4ea3761c6a
+Section: oldlibs
+Priority: optional
+Homepage: https://github.com/bajai7457-ux/on-my-own
+Description: Transitional package (on-your-own-settings -> ajaicore-settings)
+ This empty transitional package upgrades existing On Your Own installs
+ cleanly to AjaiCore (ajaicore-settings). It can be safely removed after upgrading.
+
+Package: on-your-own-settings
+Version: 1.7.0-3
+Architecture: all
+Maintainer: AjaiCore Project <archive@on-your-own.invalid>
+Depends: ajaicore-settings (= 1.7.0-3)
+Filename: pool/main/o/on-your-own-settings/on-your-own-settings_1.7.0-3_all.deb
+Size: 672
+MD5sum: 187f9f07244375d43d9decdee42c78dc
+SHA1: 32ba0947f55da33ebc1bc93a7a66ff2209482685
+SHA256: aea830e1cf09b2ed5039c7da5ec8929a3822fa8280c3946e496e2eb1aa38001a
 Section: oldlibs
 Priority: optional
 Homepage: https://github.com/bajai7457-ux/on-my-own
