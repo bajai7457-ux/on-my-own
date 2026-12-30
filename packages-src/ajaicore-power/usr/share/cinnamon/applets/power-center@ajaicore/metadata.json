@@ -1,0 +1,6 @@
+{
+  "uuid": "power-center@ajaicore",
+  "name": "AjaiCore Power Monitor",
+  "description": "Shows CPU/GPU temperature, watts, usage, RAM and GPU memory every 2 seconds without waking a sleeping dGPU.",
+  "max-instances": 1
+}

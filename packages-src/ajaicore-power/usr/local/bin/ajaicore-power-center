@@ -1,0 +1,312 @@
+#!/usr/bin/env python3
+"""AjaiCore Power Center — GTK 3 GUI + CLI.
+
+Controls Efficiency / Balanced / Performance modes via power-profiles-daemon,
+CPU EPP & turbo, validated PL1/PL2 limits (both intel-rapl & intel-rapl-mmio),
+optional dGPU shutdown (prime-select intel) in Efficiency mode when an iGPU exists,
+separate Battery & Charger choices, screen refresh rate & brightness,
+and live non-waking 2-second sensor telemetry.
+"""
+import argparse
+import glob
+import json
+import os
+import re
+import subprocess
+import sys
+
+HELPER = "/usr/local/libexec/ajaicore-power-helper"
+SENSORS = "/usr/local/bin/ajaicore-power-sensors"
+USER_CFG = os.path.expanduser("~/.config/ajaicore/power-center.json")
+
+
+def run_json(cmd):
+    r = subprocess.run(cmd, capture_output=True, text=True, timeout=20)
+    if r.returncode != 0:
+        return {"ok": False, "error": (r.stderr or r.stdout).strip()}
+    try:
+        return json.loads(r.stdout)
+    except Exception:
+        return {"ok": False, "error": r.stdout.strip()}
+
+
+def get_info():
+    return run_json([HELPER, "info"])
+
+
+def get_sensors():
+    return run_json([SENSORS])
+
+
+def load_user_cfg():
+    try:
+        with open(USER_CFG, "r", encoding="utf-8") as f:
+            return json.load(f)
+    except Exception:
+        return {"battery": {"mode": "efficiency", "dgpu_off": True}, "charger": {"mode": "balanced", "dgpu_off": False}}
+
+
+def save_user_cfg(cfg):
+    os.makedirs(os.path.dirname(USER_CFG), exist_ok=True)
+    with open(USER_CFG, "w", encoding="utf-8") as f:
+        json.dump(cfg, f, indent=2)
+
+
+def get_refresh_rates():
+    try:
+        r = subprocess.run(["xrandr", "--query"], capture_output=True, text=True, timeout=3)
+        if r.returncode != 0:
+            return None, []
+        out = None
+        rates = []
+        for line in r.stdout.splitlines():
+            m = re.match(r"^(\S+)\s+connected", line)
+            if m and out is None:
+                out = m.group(1)
+                continue
+            if out and line.startswith("   ") and "*" in line or (out and line.startswith("   ") and not rates):
+                for tok in re.findall(r"(\d+\.\d+)[*+]?", line):
+                    val = round(float(tok), 2)
+                    if val not in rates:
+                        rates.append(val)
+                if rates:
+                    break
+        return out, sorted(rates)
+    except Exception:
+        return None, []
+
+
+def set_refresh_rate(output, rate):
+    if not output:
+        return
+    subprocess.run(["xrandr", "--output", output, "--rate", str(rate)], check=False)
+
+
+def get_backlight():
+    for bl in sorted(glob.glob("/sys/class/backlight/*")):
+        try:
+            cur = int(open(os.path.join(bl, "brightness")).read().strip())
+            mx = int(open(os.path.join(bl, "max_brightness")).read().strip())
+            return bl, cur, mx
+        except Exception:
+            continue
+    return None, None, None
+
+
+def run_gui():
+    import gi
+    gi.require_version("Gtk", "3.0")
+    from gi.repository import Gtk, GLib
+
+    info = get_info()
+    cfg = load_user_cfg()
+    cpu = info.get("cpu", {})
+    watt_ok = cpu.get("watt_limits_supported", False)
+    hw_max = info.get("hw_max_pl1_w") or 45.0
+    gpu = info.get("gpu", {})
+
+    win = Gtk.Window(title="AjaiCore Power Center")
+    win.set_default_size(640, 620)
+    win.set_border_width(14)
+
+    box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+    win.add(box)
+
+    title = Gtk.Label()
+    suffix_label = f"Intel {cpu.get('suffix')} — PL1/PL2 Supported" if watt_ok else "Power Profiles Only (No Watt Changes)"
+    title.set_markup(f"<b><big>AjaiCore Power Center</big></b>\n<small>{cpu.get('model', 'Unknown')} • {suffix_label}</small>")
+    title.set_xalign(0.0)
+    box.pack_start(title, False, False, 0)
+
+    # Live 2-second non-waking telemetry bar
+    sensor_lbl = Gtk.Label(label="Loading sensors...")
+    sensor_lbl.set_xalign(0.0)
+    sensor_lbl.set_line_wrap(True)
+    frame_s = Gtk.Frame(label="Live Sensors (2s refresh, never wakes sleeping dGPU)")
+    frame_s.add(sensor_lbl)
+    box.pack_start(frame_s, False, False, 0)
+
+    def fmt(v, s):
+        return "N/A" if v is None else f"{v}{s}"
+
+    def refresh_sensors():
+        d = get_sensors()
+        gpu_t = "Sleep" if d.get("gpu_status") == "suspended" else fmt(d.get("gpu_temp_c"), "°C")
+        gpu_w = "0 W" if d.get("gpu_status") == "suspended" else fmt(d.get("gpu_watts"), " W")
+        gpu_u = "0%" if d.get("gpu_status") == "suspended" else fmt(d.get("gpu_usage_pct"), "%")
+        ram = f"{d['ram_used_gb']}/{d['ram_total_gb']} GiB" if d.get("ram_used_gb") is not None else "N/A"
+        sensor_lbl.set_markup(
+            f"  <b>CPU:</b> {fmt(d.get('cpu_temp_c'), '°C')}  •  {fmt(d.get('cpu_watts'), ' W')}  •  {fmt(d.get('cpu_usage_pct'), '%')}\n"
+            f"  <b>GPU ({d.get('gpu_status', 'unknown')}):</b> {gpu_t}  •  {gpu_w}  •  {gpu_u}  •  VRAM: {d.get('gpu_mem', 'N/A')}\n"
+            f"  <b>RAM:</b> {ram}  •  <b>Battery draw:</b> {fmt(d.get('battery_watts'), ' W')}"
+        )
+        return True
+
+    refresh_sensors()
+    GLib.timeout_add_seconds(2, refresh_sensors)
+
+    # Separate Battery vs Charger Mode selectors
+    frame_m = Gtk.Frame(label="Power Mode (Separate Battery & Charger Choices)")
+    grid_m = Gtk.Grid(column_spacing=12, row_spacing=8, margin=10)
+    frame_m.add(grid_m)
+    box.pack_start(frame_m, False, False, 0)
+
+    modes = ["efficiency", "balanced", "performance"]
+    cb_bat = Gtk.ComboBoxText()
+    cb_ac = Gtk.ComboBoxText()
+    for m in modes:
+        cb_bat.append_text(m.title())
+        cb_ac.append_text(m.title())
+    cb_bat.set_active(modes.index(cfg.get("battery", {}).get("mode", "efficiency")))
+    cb_ac.set_active(modes.index(cfg.get("charger", {}).get("mode", "balanced")))
+    grid_m.attach(Gtk.Label(label="On Battery:", xalign=0), 0, 0, 1, 1)
+    grid_m.attach(cb_bat, 1, 0, 1, 1)
+    grid_m.attach(Gtk.Label(label="On Charger:", xalign=0), 2, 0, 1, 1)
+    grid_m.attach(cb_ac, 3, 0, 1, 1)
+
+    chk_dgpu = Gtk.CheckButton(label="Shut down dGPU (prime-select intel) in Efficiency mode")
+    can_dgpu_off = gpu.get("has_nvidia_dgpu") and gpu.get("has_igpu") and gpu.get("prime_select_available")
+    chk_dgpu.set_sensitive(bool(can_dgpu_off))
+    chk_dgpu.set_active(bool(can_dgpu_off and cfg.get("battery", {}).get("dgpu_off", True)))
+    if not can_dgpu_off:
+        chk_dgpu.set_label("Shut down dGPU (unavailable: requires Intel iGPU + NVIDIA + nvidia-prime)")
+    grid_m.attach(chk_dgpu, 0, 1, 4, 1)
+
+    # PL1 / PL2 Controls
+    frame_t = Gtk.Frame(label=f"CPU Power Limits (PL1 / PL2) — Hardware Max PL1: {hw_max} W")
+    grid_t = Gtk.Grid(column_spacing=10, row_spacing=8, margin=10)
+    frame_t.add(grid_t)
+    box.pack_start(frame_t, False, False, 0)
+
+    fac_pl2 = 115
+    for dname in ("intel-rapl-mmio", "intel-rapl"):
+        d = info.get("rapl", {}).get(dname)
+        if d and d.get("pl2_w"):
+            fac_pl2 = int(round(d["pl2_w"]))
+            break
+
+    s_pl1 = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 5, max(55, int(hw_max)), 1)
+    s_pl2 = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 10, max(120, fac_pl2), 1)
+    s_pl1.set_value(min(30, hw_max))
+    s_pl2.set_value(min(70, fac_pl2))
+    s_pl1.set_hexpand(True)
+    s_pl2.set_hexpand(True)
+    s_pl1.set_sensitive(watt_ok)
+    s_pl2.set_sensitive(watt_ok)
+
+    def enforce_pl2_ge_pl1(_w):
+        if s_pl2.get_value() < s_pl1.get_value():
+            s_pl2.set_value(s_pl1.get_value())
+
+    s_pl1.connect("value-changed", enforce_pl2_ge_pl1)
+    s_pl2.connect("value-changed", enforce_pl2_ge_pl1)
+
+    grid_t.attach(Gtk.Label(label="PL1 (Sustained W):", xalign=0), 0, 0, 1, 1)
+    grid_t.attach(s_pl1, 1, 0, 1, 1)
+    grid_t.attach(Gtk.Label(label="PL2 (Boost W):", xalign=0), 0, 1, 1, 1)
+    grid_t.attach(s_pl2, 1, 1, 1, 1)
+
+    chk_save = Gtk.CheckButton(label="Save custom power limits across reboots")
+    grid_t.attach(chk_save, 0, 2, 2, 1)
+
+    # Display Refresh Rate
+    disp_out, disp_rates = get_refresh_rates()
+    cb_hz = Gtk.ComboBoxText()
+    if disp_out and disp_rates:
+        for r in disp_rates:
+            cb_hz.append_text(f"{r:.2f} Hz")
+        cb_hz.set_active(len(disp_rates) - 1)
+        hz_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        hz_row.pack_start(Gtk.Label(label=f"Display Refresh Rate ({disp_out}):"), False, False, 0)
+        hz_row.pack_start(cb_hz, False, False, 0)
+        btn_hz = Gtk.Button(label="Apply Hz")
+        btn_hz.connect("clicked", lambda _b: set_refresh_rate(disp_out, disp_rates[cb_hz.get_active()]))
+        hz_row.pack_start(btn_hz, False, False, 0)
+        box.pack_start(hz_row, False, False, 0)
+
+    status_lbl = Gtk.Label(label="Ready. Thermal protection and thermald remain enabled.")
+    status_lbl.set_xalign(0.0)
+    status_lbl.set_line_wrap(True)
+    box.pack_start(status_lbl, False, False, 0)
+
+    def apply_mode(mode_name, use_sliders=False):
+        allow_above = 0
+        cmd = ["pkexec", HELPER, "apply", "--mode", mode_name]
+        if watt_ok and use_sliders:
+            pl1 = int(round(s_pl1.get_value()))
+            pl2 = max(pl1, int(round(s_pl2.get_value())))
+            if pl1 > hw_max:
+                dlg = Gtk.MessageDialog(
+                    transient_for=win, flags=0,
+                    message_type=Gtk.MessageType.WARNING,
+                    buttons=Gtk.ButtonsType.YES_NO,
+                    text=f"Requested PL1 ({pl1} W) exceeds hardware maximum ({hw_max} W)",
+                )
+                dlg.format_secondary_text(
+                    "Your firmware advertises a lower PL1 maximum. Try this higher limit anyway?\n"
+                    f"If firmware ignores or clamps it, Power Center will report the effective limit (fallback {hw_max} W)."
+                )
+                resp = dlg.run()
+                dlg.destroy()
+                if resp == Gtk.ResponseType.YES:
+                    allow_above = 1
+                else:
+                    pl1 = int(hw_max)
+                    s_pl1.set_value(pl1)
+            cmd += ["--pl1", str(pl1), "--pl2", str(pl2), "--allow-above-max", str(allow_above)]
+        if chk_dgpu.get_active() and mode_name == "efficiency":
+            cmd += ["--dgpu-off", "1"]
+        if chk_save.get_active():
+            cmd += ["--save", "1"]
+
+        res = run_json(cmd)
+        if not res.get("ok"):
+            status_lbl.set_text(f"Error: {res.get('error', 'Failed')}")
+            return
+        rapl = res.get("rapl") or {}
+        eff = f"Effective PL1/PL2: {rapl.get('effective_pl1_w', 'N/A')}/{rapl.get('effective_pl2_w', 'N/A')} W" if rapl else "Watt limits unchanged"
+        warn = " • ".join(res.get("warnings", []))
+        prime_msg = ""
+        if res.get("prime", {}).get("reboot_required"):
+            prime_msg = " • dGPU switched to intel (reboot required)"
+        status_lbl.set_text(f"Applied {mode_name.title()}. {eff}{prime_msg}\n{warn}".strip())
+
+        cfg["battery"] = {"mode": modes[cb_bat.get_active()], "dgpu_off": chk_dgpu.get_active()}
+        cfg["charger"] = {"mode": modes[cb_ac.get_active()], "dgpu_off": False}
+        save_user_cfg(cfg)
+
+    btn_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+    for m in modes:
+        b = Gtk.Button(label=m.title())
+        b.connect("clicked", lambda _b, mm=m: apply_mode(mm, use_sliders=False))
+        btn_row.pack_start(b, True, True, 0)
+    b_custom = Gtk.Button(label="Apply Custom PL1/PL2")
+    b_custom.set_sensitive(watt_ok)
+    b_custom.connect("clicked", lambda _b: apply_mode(modes[cb_ac.get_active()], use_sliders=True))
+    btn_row.pack_start(b_custom, True, True, 0)
+    b_reset = Gtk.Button(label="Reset to Default")
+    def do_reset(_b):
+        res = run_json(["pkexec", HELPER, "reset"])
+        status_lbl.set_text("Restored factory defaults." if res.get("ok") else f"Reset error: {res.get('error')}")
+    b_reset.connect("clicked", do_reset)
+    btn_row.pack_start(b_reset, False, False, 0)
+    box.pack_start(btn_row, False, False, 0)
+
+    win.connect("destroy", Gtk.main_quit)
+    win.show_all()
+    Gtk.main()
+
+
+def main():
+    parser = argparse.ArgumentParser(description="AjaiCore Power Center")
+    parser.add_argument("--status", action="store_true", help="Print hardware & sensor status as JSON")
+    args = parser.parse_args()
+    if args.status:
+        print(json.dumps({"info": get_info(), "sensors": get_sensors()}, indent=2))
+        return 0
+    run_gui()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

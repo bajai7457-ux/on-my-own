@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=AjaiCore Power Center
+Comment=Power modes, CPU PL1/PL2 limits, dGPU shutdown, refresh rate & live sensors
+Exec=/usr/local/bin/ajaicore-power-center
+Icon=preferences-system-power
+Terminal=false
+Categories=Settings;HardwareSettings;System;
+StartupNotify=true

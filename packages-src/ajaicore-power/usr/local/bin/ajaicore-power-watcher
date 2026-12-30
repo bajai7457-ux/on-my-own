@@ -1,0 +1,55 @@
+#!/usr/bin/env python3
+"""Watches AC/battery state and applies the user's saved per-source mode."""
+import glob
+import json
+import os
+import subprocess
+import time
+
+CFG_PATH = os.path.expanduser("~/.config/ajaicore/power-center.json")
+
+
+def is_on_ac():
+    for ps in sorted(glob.glob("/sys/class/power_supply/*")):
+        tpath = os.path.join(ps, "type")
+        opath = os.path.join(ps, "online")
+        try:
+            with open(tpath, "r", encoding="utf-8") as f:
+                if f.read().strip() != "Mains":
+                    continue
+            with open(opath, "r", encoding="utf-8") as f:
+                if f.read().strip() == "1":
+                    return True
+        except OSError:
+            continue
+    return False
+
+
+def load_cfg():
+    try:
+        with open(CFG_PATH, "r", encoding="utf-8") as f:
+            return json.load(f)
+    except Exception:
+        return {}
+
+
+def main():
+    last_ac = None
+    while True:
+        cur_ac = is_on_ac()
+        if last_ac is not None and cur_ac != last_ac:
+            cfg = load_cfg()
+            key = "charger" if cur_ac else "battery"
+            prof = cfg.get(key, {})
+            mode = prof.get("mode")
+            if mode in ("efficiency", "balanced", "performance"):
+                cmd = ["pkexec", "/usr/local/libexec/ajaicore-power-helper", "apply", "--mode", mode]
+                if prof.get("dgpu_off") and mode == "efficiency":
+                    cmd += ["--dgpu-off", "1"]
+                subprocess.run(cmd, check=False)
+        last_ac = cur_ac
+        time.sleep(5)
+
+
+if __name__ == "__main__":
+    main()

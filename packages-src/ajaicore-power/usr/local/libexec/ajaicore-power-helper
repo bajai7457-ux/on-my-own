@@ -1,0 +1,525 @@
+#!/usr/bin/env python3
+"""Validated root helper for AjaiCore Power Center (invoked via pkexec).
+
+Safety invariants:
+- No voltage/undervolt writes anywhere.
+- Never disables thermal protection or stops thermald.
+- Saves factory RAPL/RAPL-MMIO/EPP/turbo state before first change.
+- Enforces PL2 >= PL1 strictly and clamps to hardware max unless explicitly opted in.
+- Never wakes a suspended dedicated GPU just to read sensors.
+"""
+import argparse
+import glob
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+
+FACTORY_PATH = "/var/lib/ajaicore-power/factory.json"
+SAVED_PATH = "/etc/ajaicore-power/saved.json"
+RUNTIME_STATE_PATH = "/run/ajaicore-power/active.json"
+
+RAPL_DOMAINS = {
+    "intel-rapl": "/sys/class/powercap/intel-rapl:0",
+    "intel-rapl-mmio": "/sys/class/powercap/intel-rapl-mmio:0",
+}
+
+MODE_MAP_PPD = {
+    "efficiency": "power-saver",
+    "balanced": "balanced",
+    "performance": "performance",
+}
+
+MODE_DEFAULTS = {
+    "intel_h": {
+        "efficiency": {"pl1": 5, "pl2": 10, "epp": "power", "turbo": 0},
+        "balanced": {"pl1": 30, "pl2": 70, "epp": "balance_performance", "turbo": 1},
+        "performance": {"pl1": 45, "pl2": None, "epp": "performance", "turbo": 1},
+    },
+    "intel_up": {
+        "efficiency": {"pl1": 5, "pl2": 10, "epp": "power", "turbo": 0},
+        "balanced": {"pl1": 10, "pl2": 20, "epp": "balance_performance", "turbo": 1},
+        "performance": {"pl1": 25, "pl2": 35, "epp": "performance", "turbo": 1},
+    },
+}
+
+VALID_EPP = {"default", "performance", "balance_performance", "balance_power", "power"}
+
+
+def read_text(path):
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            return f.read().strip()
+    except OSError:
+        return None
+
+
+def read_int(path):
+    val = read_text(path)
+    if val is None:
+        return None
+    try:
+        return int(val)
+    except ValueError:
+        return None
+
+
+def write_text(path, value):
+    try:
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(str(value) + "\n")
+        return True, None
+    except OSError as e:
+        return False, str(e)
+
+
+def detect_cpu():
+    model = "Unknown CPU"
+    try:
+        with open("/proc/cpuinfo", "r", encoding="utf-8") as f:
+            for line in f:
+                if line.startswith("model name"):
+                    model = line.split(":", 1)[1].strip()
+                    break
+    except OSError:
+        pass
+
+    is_intel = "Intel" in model
+    is_core_ultra = bool(re.search(r"Core\(TM\)\s+Ultra", model, re.I))
+    profile_class = "other"
+    suffix = "other"
+
+    if is_intel and not is_core_ultra:
+        m = re.search(r"i[3579]-\d{4,5}(HX|HS|H|P|U)\b", model)
+        if m:
+            suffix = m.group(1)
+            if suffix in ("H", "HS", "HX"):
+                profile_class = "intel_h"
+            elif suffix in ("U", "P"):
+                profile_class = "intel_up"
+
+    return {
+        "model": model,
+        "suffix": suffix,
+        "profile_class": profile_class,
+        "watt_limits_supported": profile_class in ("intel_h", "intel_up"),
+    }
+
+
+def read_rapl_domain(path):
+    if not os.path.isdir(path):
+        return None
+    pl1_uw = read_int(os.path.join(path, "constraint_0_power_limit_uw"))
+    pl1_max_uw = read_int(os.path.join(path, "constraint_0_max_power_uw"))
+    pl1_tw_us = read_int(os.path.join(path, "constraint_0_time_window_us"))
+    pl2_uw = read_int(os.path.join(path, "constraint_1_power_limit_uw"))
+    pl2_max_uw = read_int(os.path.join(path, "constraint_1_max_power_uw"))
+    pl2_tw_us = read_int(os.path.join(path, "constraint_1_time_window_us"))
+    return {
+        "path": path,
+        "pl1_w": round(pl1_uw / 1_000_000, 1) if pl1_uw is not None else None,
+        "pl1_max_w": round(pl1_max_uw / 1_000_000, 1) if pl1_max_uw not in (None, 0) else None,
+        "pl1_tw_us": pl1_tw_us,
+        "pl2_w": round(pl2_uw / 1_000_000, 1) if pl2_uw is not None else None,
+        "pl2_max_w": round(pl2_max_uw / 1_000_000, 1) if pl2_max_uw not in (None, 0) else None,
+        "pl2_tw_us": pl2_tw_us,
+    }
+
+
+def detect_gpus():
+    gpus = []
+    has_igpu = False
+    has_nvidia_dgpu = False
+    for card in sorted(glob.glob("/sys/class/drm/card[0-9]")):
+        dev = os.path.join(card, "device")
+        vendor = (read_text(os.path.join(dev, "vendor")) or "").lower()
+        device_id = (read_text(os.path.join(dev, "device")) or "").lower()
+        status = read_text(os.path.join(dev, "power/runtime_status")) or "unknown"
+        driver = None
+        drv_link = os.path.join(dev, "driver")
+        if os.path.islink(drv_link):
+            driver = os.path.basename(os.readlink(drv_link))
+        is_intel = vendor == "0x8086"
+        is_nvidia = vendor == "0x10de"
+        is_amd = vendor == "0x1002"
+        if is_intel:
+            has_igpu = True
+        if is_nvidia:
+            has_nvidia_dgpu = True
+        gpus.append({
+            "card": os.path.basename(card),
+            "vendor": vendor,
+            "device": device_id,
+            "driver": driver,
+            "runtime_status": status,
+            "is_igpu": is_intel,
+            "is_nvidia": is_nvidia,
+            "is_amd": is_amd,
+        })
+    prime_cmd = shutil.which("prime-select")
+    prime_mode = None
+    if prime_cmd:
+        try:
+            r = subprocess.run([prime_cmd, "query"], capture_output=True, text=True, timeout=3)
+            if r.returncode == 0:
+                prime_mode = r.stdout.strip()
+        except Exception:
+            pass
+    return {
+        "gpus": gpus,
+        "has_igpu": has_igpu,
+        "has_nvidia_dgpu": has_nvidia_dgpu,
+        "prime_select_available": prime_cmd is not None,
+        "prime_mode": prime_mode,
+    }
+
+
+def service_state(name):
+    try:
+        r = subprocess.run(["systemctl", "is-active", name], capture_output=True, text=True, timeout=3)
+        return r.stdout.strip() or "unknown"
+    except Exception:
+        return "unknown"
+
+
+def collect_info():
+    cpu = detect_cpu()
+    rapl = {k: read_rapl_domain(p) for k, p in RAPL_DOMAINS.items()}
+    avail_epp_raw = read_text("/sys/devices/system/cpu/cpufreq/policy0/energy_performance_available_preferences") or ""
+    avail_epp = [x for x in avail_epp_raw.split() if x in VALID_EPP]
+    cur_epp = read_text("/sys/devices/system/cpu/cpufreq/policy0/energy_performance_preference")
+    no_turbo = read_int("/sys/devices/system/cpu/intel_pstate/no_turbo")
+    factory = None
+    if os.path.isfile(FACTORY_PATH):
+        try:
+            with open(FACTORY_PATH, "r", encoding="utf-8") as f:
+                factory = json.load(f)
+        except Exception:
+            factory = None
+    saved = None
+    if os.path.isfile(SAVED_PATH):
+        try:
+            with open(SAVED_PATH, "r", encoding="utf-8") as f:
+                saved = json.load(f)
+        except Exception:
+            saved = None
+    hw_max_pl1 = None
+    for d in rapl.values():
+        if d and d["pl1_max_w"]:
+            hw_max_pl1 = d["pl1_max_w"] if hw_max_pl1 is None else min(hw_max_pl1, d["pl1_max_w"])
+    gpu_info = detect_gpus()
+    return {
+        "cpu": cpu,
+        "rapl": rapl,
+        "hw_max_pl1_w": hw_max_pl1,
+        "epp_available": avail_epp,
+        "epp_current": cur_epp,
+        "turbo_supported": no_turbo is not None,
+        "turbo_enabled": (no_turbo == 0) if no_turbo is not None else None,
+        "services": {
+            "power-profiles-daemon": service_state("power-profiles-daemon"),
+            "thermald": service_state("thermald"),
+            "tlp": service_state("tlp"),
+            "auto-cpufreq": service_state("auto-cpufreq"),
+        },
+        "gpu": gpu_info,
+        "factory_saved": factory is not None,
+        "factory": factory,
+        "saved": saved,
+    }
+
+
+def ensure_factory_saved():
+    if os.path.isfile(FACTORY_PATH):
+        with open(FACTORY_PATH, "r", encoding="utf-8") as f:
+            return json.load(f)
+    os.makedirs(os.path.dirname(FACTORY_PATH), exist_ok=True)
+    snap = {
+        "rapl": {k: read_rapl_domain(p) for k, p in RAPL_DOMAINS.items()},
+        "epp": read_text("/sys/devices/system/cpu/cpufreq/policy0/energy_performance_preference"),
+        "no_turbo": read_int("/sys/devices/system/cpu/intel_pstate/no_turbo"),
+        "prime_mode": detect_gpus().get("prime_mode"),
+    }
+    with open(FACTORY_PATH, "w", encoding="utf-8") as f:
+        json.dump(snap, f, indent=2)
+    return snap
+
+
+def set_epp(epp):
+    if epp not in VALID_EPP:
+        return False, f"Invalid EPP value: {epp}"
+    policies = sorted(glob.glob("/sys/devices/system/cpu/cpufreq/policy*/energy_performance_preference"))
+    if not policies:
+        return False, "EPP sysfs not exposed"
+    errors = []
+    for p in policies:
+        ok, err = write_text(p, epp)
+        if not ok:
+            errors.append(err)
+    return (len(errors) == 0), ("; ".join(errors[:2]) if errors else None)
+
+
+def set_turbo(enabled):
+    path = "/sys/devices/system/cpu/intel_pstate/no_turbo"
+    if not os.path.exists(path):
+        return False, "intel_pstate/no_turbo not present"
+    return write_text(path, "0" if enabled else "1")
+
+
+def set_ppd(mode):
+    ppd_profile = MODE_MAP_PPD[mode]
+    cmd = shutil.which("powerprofilesctl")
+    if not cmd:
+        return False, "powerprofilesctl not installed"
+    r = subprocess.run([cmd, "set", ppd_profile], capture_output=True, text=True, timeout=5)
+    return (r.returncode == 0), (r.stderr.strip() or None)
+
+
+def set_prime(target):
+    if target not in ("intel", "on-demand", "nvidia"):
+        return {"ok": False, "error": f"Invalid prime mode: {target}"}
+    gpu_info = detect_gpus()
+    if not gpu_info["prime_select_available"]:
+        return {"ok": False, "error": "prime-select is not installed"}
+    if target == "intel" and not gpu_info["has_igpu"]:
+        return {"ok": False, "error": "Refusing to disable dGPU: no integrated GPU detected"}
+    if gpu_info["prime_mode"] == target:
+        return {"ok": True, "mode": target, "changed": False, "reboot_required": False}
+    r = subprocess.run(["prime-select", target], capture_output=True, text=True, timeout=15)
+    if r.returncode != 0:
+        return {"ok": False, "error": (r.stderr or r.stdout).strip()}
+    # Set runtime PM control=auto on dGPU without waking it
+    for g in gpu_info["gpus"]:
+        if g["is_nvidia"]:
+            pm_ctrl = f"/sys/class/drm/{g['card']}/device/power/control"
+            if os.path.exists(pm_ctrl):
+                write_text(pm_ctrl, "auto")
+    return {"ok": True, "mode": target, "changed": True, "reboot_required": True}
+
+
+def write_rapl_limits(pl1_w, pl2_w):
+    results = {}
+    for name, path in RAPL_DOMAINS.items():
+        if not os.path.isdir(path):
+            results[name] = {"present": False}
+            continue
+        ok1, err1 = write_text(os.path.join(path, "constraint_0_power_limit_uw"), int(round(pl1_w * 1_000_000)))
+        ok2, err2 = write_text(os.path.join(path, "constraint_1_power_limit_uw"), int(round(pl2_w * 1_000_000)))
+        rb = read_rapl_domain(path)
+        results[name] = {
+            "present": True,
+            "write_pl1_ok": ok1,
+            "write_pl2_ok": ok2,
+            "err_pl1": err1,
+            "err_pl2": err2,
+            "readback_pl1_w": rb["pl1_w"] if rb else None,
+            "readback_pl2_w": rb["pl2_w"] if rb else None,
+        }
+    pl1_vals = [r["readback_pl1_w"] for r in results.values() if r.get("present") and r.get("readback_pl1_w") is not None]
+    pl2_vals = [r["readback_pl2_w"] for r in results.values() if r.get("present") and r.get("readback_pl2_w") is not None]
+    eff_pl1 = min(pl1_vals) if pl1_vals else None
+    eff_pl2 = min(pl2_vals) if pl2_vals else None
+    clamped = (eff_pl1 is not None and abs(eff_pl1 - pl1_w) > 0.6) or (eff_pl2 is not None and abs(eff_pl2 - pl2_w) > 0.6)
+    return {
+        "domains": results,
+        "requested_pl1_w": pl1_w,
+        "requested_pl2_w": pl2_w,
+        "effective_pl1_w": eff_pl1,
+        "effective_pl2_w": eff_pl2,
+        "firmware_clamped": clamped,
+    }
+
+
+def cmd_apply(args):
+    factory = ensure_factory_saved()
+    info = collect_info()
+    cpu = info["cpu"]
+    mode = args.mode
+    out = {"ok": True, "mode": mode, "cpu_class": cpu["profile_class"], "warnings": []}
+
+    # 1. power-profiles-daemon first (so we apply EPP/RAPL cleanly afterwards)
+    ok_ppd, err_ppd = set_ppd(mode)
+    out["ppd_ok"] = ok_ppd
+    if not ok_ppd and err_ppd:
+        out["warnings"].append(f"powerprofilesctl: {err_ppd}")
+
+    # 2. EPP & Turbo
+    pclass = cpu["profile_class"]
+    defaults = MODE_DEFAULTS.get(pclass, {}).get(mode, {})
+    epp = args.epp or defaults.get("epp")
+    if epp:
+        ok_e, err_e = set_epp(epp)
+        out["epp_ok"] = ok_e
+        out["epp"] = read_text("/sys/devices/system/cpu/cpufreq/policy0/energy_performance_preference")
+        if not ok_e and err_e:
+            out["warnings"].append(f"EPP: {err_e}")
+
+    turbo = args.turbo if args.turbo is not None else defaults.get("turbo")
+    if turbo is not None:
+        ok_t, err_t = set_turbo(bool(turbo))
+        out["turbo_ok"] = ok_t
+        nt = read_int("/sys/devices/system/cpu/intel_pstate/no_turbo")
+        out["turbo_enabled"] = (nt == 0) if nt is not None else None
+        if not ok_t and err_t:
+            out["warnings"].append(f"Turbo: {err_t}")
+
+    # 3. PL1 / PL2 only for Intel H/HS/HX and Intel U/P
+    if cpu["watt_limits_supported"]:
+        hw_max = info["hw_max_pl1_w"] or 45.0
+        fac_pl2 = None
+        for dname in ("intel-rapl-mmio", "intel-rapl"):
+            d = factory.get("rapl", {}).get(dname)
+            if d and d.get("pl2_w"):
+                fac_pl2 = d["pl2_w"]
+                break
+        if fac_pl2 is None:
+            fac_pl2 = 115.0 if pclass == "intel_h" else 35.0
+
+        pl1 = args.pl1 if args.pl1 is not None else defaults.get("pl1", hw_max)
+        pl2 = args.pl2 if args.pl2 is not None else (defaults.get("pl2") or fac_pl2)
+
+        # Strict bounds & safety checks
+        if pl1 < 3 or pl1 > 120 or pl2 < 3 or pl2 > 180:
+            print(json.dumps({"ok": False, "error": "PL1/PL2 outside safe validator range"}))
+            return 1
+        max_allowed_pl1 = 55.0 if (pclass == "intel_h" and args.allow_above_max == 1) else hw_max
+        if pl1 > max_allowed_pl1:
+            out["warnings"].append(
+                f"Clamped PL1 from {pl1} W to {max_allowed_pl1} W (hardware max is {hw_max} W; explicit opt-in required above max)."
+            )
+            pl1 = max_allowed_pl1
+        if pl2 < pl1:
+            out["warnings"].append(f"Raised PL2 from {pl2} W to {pl1} W to keep PL2 >= PL1.")
+            pl2 = pl1
+
+        rapl_res = write_rapl_limits(pl1, pl2)
+        out["rapl"] = rapl_res
+        if rapl_res["firmware_clamped"]:
+            out["warnings"].append(
+                f"Firmware clamped or ignored part of the limit (requested {pl1}/{pl2} W, effective {rapl_res['effective_pl1_w']}/{rapl_res['effective_pl2_w']} W)."
+            )
+        if info["services"].get("thermald") == "active":
+            out["warnings"].append("thermald is active (kept enabled for safety); thermald may lower PL1 under sustained heat.")
+    else:
+        out["rapl"] = None
+        out["warnings"].append("CPU is not Intel H/HS/HX/U/P — watt limits left untouched; using power-profiles-daemon only.")
+
+    # 4. Optional dGPU shutdown in Efficiency mode when iGPU exists
+    if args.dgpu_off == 1 and mode == "efficiency" and info["gpu"]["has_nvidia_dgpu"] and info["gpu"]["has_igpu"]:
+        out["prime"] = set_prime("intel")
+
+    # 5. Record active runtime state (and optionally save for reboot)
+    os.makedirs(os.path.dirname(RUNTIME_STATE_PATH), exist_ok=True)
+    state_obj = {
+        "mode": mode,
+        "pl1": args.pl1,
+        "pl2": args.pl2,
+        "epp": epp,
+        "turbo": turbo,
+        "allow_above_max": args.allow_above_max,
+        "dgpu_off": args.dgpu_off,
+    }
+    with open(RUNTIME_STATE_PATH, "w", encoding="utf-8") as f:
+        json.dump(state_obj, f, indent=2)
+
+    if args.save == 1:
+        os.makedirs(os.path.dirname(SAVED_PATH), exist_ok=True)
+        with open(SAVED_PATH, "w", encoding="utf-8") as f:
+            json.dump(state_obj, f, indent=2)
+        out["saved_for_reboot"] = True
+
+    print(json.dumps(out, indent=2))
+    return 0
+
+
+def cmd_reset():
+    if not os.path.isfile(FACTORY_PATH):
+        print(json.dumps({"ok": True, "message": "No factory backup exists yet; nothing was changed."}))
+        return 0
+    with open(FACTORY_PATH, "r", encoding="utf-8") as f:
+        factory = json.load(f)
+    res = {"ok": True, "restored": {}}
+    set_ppd("balanced")
+    if factory.get("epp"):
+        ok, _ = set_epp(factory["epp"])
+        res["restored"]["epp"] = factory["epp"] if ok else "failed"
+    if factory.get("no_turbo") is not None:
+        ok, _ = set_turbo(factory["no_turbo"] == 0)
+        res["restored"]["turbo_enabled"] = (factory["no_turbo"] == 0) if ok else "failed"
+    rapl_fac = factory.get("rapl", {})
+    for name, path in RAPL_DOMAINS.items():
+        d = rapl_fac.get(name)
+        if not d or not os.path.isdir(path):
+            continue
+        if d.get("pl1_w") is not None:
+            write_text(os.path.join(path, "constraint_0_power_limit_uw"), int(round(d["pl1_w"] * 1_000_000)))
+        if d.get("pl2_w") is not None:
+            write_text(os.path.join(path, "constraint_1_power_limit_uw"), int(round(d["pl2_w"] * 1_000_000)))
+        res["restored"][name] = read_rapl_domain(path)
+    for p in (SAVED_PATH, RUNTIME_STATE_PATH):
+        if os.path.exists(p):
+            os.remove(p)
+    print(json.dumps(res, indent=2))
+    return 0
+
+
+def cmd_reapply():
+    src = RUNTIME_STATE_PATH if os.path.isfile(RUNTIME_STATE_PATH) else (SAVED_PATH if os.path.isfile(SAVED_PATH) else None)
+    if not src:
+        print(json.dumps({"ok": True, "message": "No saved or active state to reapply."}))
+        return 0
+    with open(src, "r", encoding="utf-8") as f:
+        st = json.load(f)
+    ns = argparse.Namespace(
+        mode=st.get("mode", "balanced"),
+        pl1=st.get("pl1"),
+        pl2=st.get("pl2"),
+        epp=st.get("epp"),
+        turbo=st.get("turbo"),
+        allow_above_max=st.get("allow_above_max", 0),
+        save=0,
+        dgpu_off=st.get("dgpu_off", 0),
+    )
+    return cmd_apply(ns)
+
+
+def main():
+    parser = argparse.ArgumentParser(description="AjaiCore Power Center root helper")
+    sub = parser.add_subparsers(dest="cmd", required=True)
+    sub.add_parser("info")
+    sub.add_parser("reset")
+    sub.add_parser("reapply")
+
+    p_apply = sub.add_parser("apply")
+    p_apply.add_argument("--mode", required=True, choices=["efficiency", "balanced", "performance"])
+    p_apply.add_argument("--pl1", type=float, default=None)
+    p_apply.add_argument("--pl2", type=float, default=None)
+    p_apply.add_argument("--epp", default=None)
+    p_apply.add_argument("--turbo", type=int, choices=[0, 1], default=None)
+    p_apply.add_argument("--allow-above-max", type=int, choices=[0, 1], default=0)
+    p_apply.add_argument("--save", type=int, choices=[0, 1], default=0)
+    p_apply.add_argument("--dgpu-off", type=int, choices=[0, 1], default=0)
+
+    p_prime = sub.add_parser("prime")
+    p_prime.add_argument("--mode", required=True, choices=["intel", "on-demand", "nvidia"])
+
+    args = parser.parse_args()
+    if args.cmd == "info":
+        print(json.dumps(collect_info(), indent=2))
+        return 0
+    if args.cmd == "apply":
+        return cmd_apply(args)
+    if args.cmd == "reset":
+        return cmd_reset()
+    if args.cmd == "reapply":
+        return cmd_reapply()
+    if args.cmd == "prime":
+        print(json.dumps(set_prime(args.mode), indent=2))
+        return 0
+    return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
