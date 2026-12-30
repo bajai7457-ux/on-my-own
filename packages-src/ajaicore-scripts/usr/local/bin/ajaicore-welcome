@@ -23,6 +23,17 @@ APP_GROUPS = [
         ],
     ),
     (
+        "Office & Creative Apps (One-Click Install)",
+        [
+            ("LibreOffice", "Complete office suite (Writer, Calc, Impress)", "apt", "libreoffice libreoffice-gtk3"),
+            ("GIMP", "Advanced image & photo editor", "apt", "gimp"),
+            ("Inkscape", "Vector graphics & SVG editor", "apt", "inkscape"),
+            ("Kdenlive", "Multi-track video editor", "apt", "kdenlive"),
+            ("OBS Studio", "Screen recording & live streaming", "apt", "obs-studio"),
+            ("Audacity", "Audio recording & editing", "apt", "audacity"),
+        ],
+    ),
+    (
         "Daily & Communication (Flathub)",
         [
             ("Thunderbird Email", "Full-featured email & calendar client", "flatpak", "org.mozilla.Thunderbird"),
@@ -249,8 +260,11 @@ class WelcomeWindow(Gtk.Window):
                 pass
         t_lbl = Gtk.Label(label=f"Welcome to AjaiCore {oyo_ver}", xalign=0)
         t_lbl.get_style_context().add_class("title-label")
+        cur_de = os.environ.get("XDG_CURRENT_DESKTOP", "").split(":")[0].strip() or "Cinnamon"
+        if cur_de.upper() == "X-CINNAMON":
+            cur_de = "Cinnamon"
         s_lbl = Gtk.Label(
-            label="Debian Testing (forky)  •  COSMIC Desktop  •  Gaming Ready (Steam, Proton, GameMode, MangoHud)",
+            label=f"Debian Testing (forky)  •  {cur_de} Desktop  •  Gaming Ready (Bottles, Steam, Proton, GameMode, MangoHud)",
             xalign=0,
         )
         s_lbl.get_style_context().add_class("subtitle-label")
@@ -265,13 +279,15 @@ class WelcomeWindow(Gtk.Window):
         quick.set_margin_start(18)
         quick.set_margin_end(18)
 
+        settings_cmd = ["cinnamon-settings"] if shutil.which("cinnamon-settings") else ["cosmic-settings"]
         quick_items = [
             ("Gaming Check", ["__gaming_check__"]),
+            ("Bottles", ["flatpak", "run", "com.usebottles.bottles"]),
             ("Windows Apps", ["ajaicore-windows-apps", "gui"]),
             ("Timeshift", ["timeshift-launcher"]),
             ("Déjà Dup", ["deja-dup"]),
             ("Firewall", ["gufw"]),
-            ("Settings", ["cosmic-settings"]),
+            ("Settings", settings_cmd),
         ]
         if os.path.exists("/usr/bin/calamares-install-debian") and os.path.exists("/run/live/medium"):
             quick_items.insert(0, ("Install OS", ["calamares-install-debian"]))

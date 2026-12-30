@@ -5,9 +5,7 @@ ufw
 gufw
 flatpak
 
-# Stage 4b: Daily apps (office, media, PDF, archive; Brave is installed via 0028-brave-browser.hook.chroot)
-libreoffice
-libreoffice-gtk3
+# Stage 4b: Daily apps (media, PDF, archive; Brave via 0028 hook; LibreOffice moved to Welcome app for offline Bottles space)
 vlc
 papers
 file-roller
@@ -41,12 +39,7 @@ python3-filelock
 libnotify-bin
 shared-mime-info
 
-# Stage 4e: Creative work
-gimp
-inkscape
-kdenlive
-obs-studio
-audacity
+# Stage 4e: Creative work (moved to AjaiCore Welcome app so offline Flathub Bottles fits under 4 GiB)
 
 # Welcome App & system utilities
 python3-gi

@@ -4,10 +4,10 @@
 # Example: scripts/build-debs.sh 1.7.0-2 build/debs
 set -euo pipefail
 
-RAW_VER="${1:-1.7.0-5}"
+RAW_VER="${1:-1.7.0-6}"
 OUT_DIR="${2:-build/debs}"
 
-# Strip optional leading 'v' from git tags (e.g. v1.7 -> 1.7.0-5)
+# Strip optional leading 'v' from git tags (e.g. v1.7 -> 1.7.0-6)
 RAW_VER="${RAW_VER#v}"
 case "$RAW_VER" in
     *-*) DEB_VER="$RAW_VER" ;;

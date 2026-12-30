@@ -1,0 +1,123 @@
+name: Build & Verify AjaiCore 1.7 Cinnamon ISO (NO Tag, NO Release, NO Public APT Push)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-cinnamon-iso:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Free disk space & verify KVM
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          if [ -e /dev/kvm ]; then sudo chmod 666 /dev/kvm; fi
+          df -h /
+
+      - name: Install host tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq genisoimage xorriso dpkg-dev apt-utils python3 curl jq qemu-system-x86 ovmf
+
+      - name: Build Debian Testing (forky) live-build Docker image
+        run: docker build -t oyo-builder:forky -f Dockerfile.builder .
+
+      - name: Build 10 candidate .deb packages (1.7.0-6) and stage canonical 5 for ISO
+        run: |
+          chmod 0755 scripts/build-debs.sh
+          mkdir -p /tmp/ajaicore-debs iso-builder/config/packages.chroot
+          scripts/build-debs.sh 1.7.0-6 /tmp/ajaicore-debs
+          ls -lh /tmp/ajaicore-debs/
+          rm -f iso-builder/config/packages.chroot/*.deb
+          cp /tmp/ajaicore-debs/ajaicore-*_1.7.0-6_all.deb iso-builder/config/packages.chroot/
+
+      - name: Build candidate ajaicore-1.7-cinnamon-amd64.iso
+        run: |
+          mkdir -p iso-builder/out
+          chmod 0755 iso-builder/auto/config iso-builder/config/hooks/normal/*.hook.* \
+                     iso-builder/config/includes.chroot/usr/local/lib/umu/umu-run
+          docker run --rm --privileged \
+            -v "${{ github.workspace }}/iso-builder:/work" \
+            oyo-builder:forky \
+            bash -eo pipefail -c 'lb clean && lb config && lb build 2>&1 | tee build-1.7-cinnamon.log'
+          test -f iso-builder/live-image-amd64.hybrid.iso
+          sudo cp iso-builder/live-image-amd64.hybrid.iso iso-builder/out/ajaicore-1.7-cinnamon-amd64.iso
+          sudo cp iso-builder/build-1.7-cinnamon.log iso-builder/out/build-1.7-cinnamon.log
+          sudo chown "$(id -u):$(id -g)" iso-builder/out/ajaicore-1.7-cinnamon-amd64.iso iso-builder/out/build-1.7-cinnamon.log
+          (cd iso-builder/out && sha256sum ajaicore-1.7-cinnamon-amd64.iso > ajaicore-1.7-cinnamon-amd64.iso.sha256)
+          cat iso-builder/out/ajaicore-1.7-cinnamon-amd64.iso.sha256
+
+      - name: Strictly verify Cinnamon ISO (size, Cinnamon-only, LightDM, offline Bottles, dconf, /oyo-apt)
+        run: |
+          set -euo pipefail
+          ISO="iso-builder/out/ajaicore-1.7-cinnamon-amd64.iso"
+          SQFS="iso-builder/binary/live/filesystem.squashfs"
+          echo "=== SquashFS size check (< 4 GiB = 4294967296 B) ==="
+          SQFS_BYTES=$(stat -c '%s' "$SQFS")
+          LIMIT=4294967296
+          python3 -c "print(f'SQUASHFS_BYTES={ $SQFS_BYTES } ({ $SQFS_BYTES / 1073741824:.3f} GiB), SPARE={ ($LIMIT - $SQFS_BYTES) / 1048576:.1f} MiB')"
+          echo "FLATPAK_SIZE=$(sudo du -sh iso-builder/chroot/var/lib/flatpak | awk '{print $1}')"
+          echo "=== ISO Volume Label ==="
+          isoinfo -d -i "$ISO" | grep -E "Volume id:|Publisher id:|Application id:"
+          isoinfo -d -i "$ISO" | grep -q "Volume id: AJAICORE_1_7_CINN"
+
+          echo "=== Verify Cinnamon + LightDM ONLY (NO COSMIC, GNOME, KDE Plasma) ==="
+          for must in cinnamon lightdm slick-greeter power-profiles-daemon upower fonts-inter fonts-jetbrains-mono flatpak; do
+            sudo chroot iso-builder/chroot dpkg-query -W -f='${Package} ${Version} ${Status}\n' "$must" | grep -q "install ok installed"
+            echo "INSTALLED_OK: $must"
+          done
+          for forbidden in cosmic-session cosmic-greeter gnome-core gdm3 kde-plasma-desktop sddm; do
+            if sudo chroot iso-builder/chroot dpkg-query -W -f='${Status}' "$forbidden" 2>/dev/null | grep -q "install ok installed"; then
+              echo "E: Forbidden desktop package installed in Cinnamon ISO: $forbidden" >&2
+              exit 1
+            fi
+            echo "ABSENT_OK: $forbidden"
+          done
+          echo "DISPLAY_MANAGER=$(sudo readlink iso-builder/chroot/etc/systemd/system/display-manager.service)"
+          sudo readlink iso-builder/chroot/etc/systemd/system/display-manager.service | grep -q "lightdm.service"
+
+          echo "=== Verify offline Bottles from official Flathub ==="
+          sudo chroot iso-builder/chroot flatpak list --system --columns=application,version,size
+          sudo chroot iso-builder/chroot flatpak list --system --columns=application | grep -q "com.usebottles.bottles"
+
+          echo "=== Verify Aqua dconf, os-release, packages & /oyo-apt ==="
+          sudo grep -q "name='WhiteSur-Dark'" iso-builder/chroot/etc/dconf/db/local.d/00-ajaicore-cinnamon
+          sudo grep -q "overlay-key='Super_L'" iso-builder/chroot/etc/dconf/db/local.d/00-ajaicore-cinnamon
+          sudo grep -q "font-name='Inter 10'" iso-builder/chroot/etc/dconf/db/local.d/00-ajaicore-cinnamon
+          sudo grep -q 'ID=ajaicore' iso-builder/chroot/etc/os-release
+          sudo grep -q 'ID_LIKE=debian' iso-builder/chroot/etc/os-release
+          sudo grep -q 'VERSION_ID="1.7.0"' iso-builder/chroot/etc/os-release
+          DEB_COUNT=$(find iso-builder/binary/oyo-apt -maxdepth 1 -name '*.deb' | wc -l)
+          echo "OYO_APT_DEB_COUNT=$DEB_COUNT"
+          test "$DEB_COUNT" -ge 40
+          test "$SQFS_BYTES" -lt "$LIMIT"
+          echo "CINNAMON_ISO_CHECKS_PASS"
+
+      - name: Split candidate ISO (<1.9 GiB parts)
+        run: |
+          mkdir -p /tmp/cinn-iso-parts
+          split -b 1900M -d -a 2 iso-builder/out/ajaicore-1.7-cinnamon-amd64.iso /tmp/cinn-iso-parts/ajaicore-1.7-cinnamon-amd64.iso.part-
+          cp iso-builder/out/ajaicore-1.7-cinnamon-amd64.iso.sha256 /tmp/cinn-iso-parts/
+          cp iso-builder/out/build-1.7-cinnamon.log /tmp/cinn-iso-parts/
+          ls -lh /tmp/cinn-iso-parts/
+
+      - name: Upload private candidate .deb packages (1.7.0-6)
+        uses: actions/upload-artifact@v4
+        with:
+          name: ajaicore-1706-cinnamon-debs
+          path: /tmp/ajaicore-debs/*.deb
+          retention-days: 14
+
+      - name: Upload private candidate Cinnamon ISO parts
+        uses: actions/upload-artifact@v4
+        with:
+          name: ajaicore-17-cinnamon-candidate-iso
+          path: /tmp/cinn-iso-parts/*
+          retention-days: 14

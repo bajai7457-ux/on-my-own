@@ -22,44 +22,51 @@ if command -v plymouth-set-default-theme >/dev/null 2>&1 && [ -f /usr/share/plym
         plymouth-set-default-theme ajaicore || true
 fi
 
-# Ensure COSMIC Greeter is enabled as default display manager
-if [ -f /usr/lib/systemd/system/cosmic-greeter.service ]; then
-    systemctl enable cosmic-greeter.service || true
-    ln -sf /usr/lib/systemd/system/cosmic-greeter.service /etc/systemd/system/display-manager.service || true
+# Ensure LightDM is enabled as the default display manager for AjaiCore Cinnamon
+if [ -f /usr/lib/systemd/system/lightdm.service ]; then
+    systemctl disable cosmic-greeter.service greetd.service gdm3.service gdm.service sddm.service 2>/dev/null || true
+    systemctl enable lightdm.service || true
+    ln -sf /usr/lib/systemd/system/lightdm.service /etc/systemd/system/display-manager.service || true
 fi
 systemctl set-default graphical.target || true
 
-# Apply wallpaper default to existing /etc/skel user profiles and make it readable
+# Apply wallpaper default permissions and helper scripts
 chmod -R a+rX /usr/share/backgrounds/ajaicore || true
-chmod -R a+rX /etc/skel/.config/cosmic /etc/skel/.local || true
+chmod -R a+rX /etc/skel/.config /etc/skel/.local 2>/dev/null || true
 chmod +x /usr/local/bin/ajaicore-vlc-launch || true
 chmod +x /usr/local/bin/ajaicore-manage-desktop || true
 chmod +x /usr/local/sbin/ajaicore-sync-greeter-bg || true
 chmod +x /usr/lib/systemd/user-environment-generators/60-ajaicore-virtio-wgpu || true
 
-# Pre-seed COSMIC Greeter login-background cache (cosmic-greeter reads /var/cache/systemd/home/<user>/login-background;
-# see pop-os/cosmic-greeter#595).
-mkdir -p /var/cache/systemd/home/user
-cp /usr/share/backgrounds/ajaicore/wallpaper.jpg /var/cache/systemd/home/user/login-background
-chmod 0755 /var/cache/systemd/home /var/cache/systemd/home/user
-chmod 0644 /var/cache/systemd/home/user/login-background
-/usr/local/sbin/ajaicore-sync-greeter-bg || true
+# Configure LightDM (Slick Greeter + GTK Greeter fallback) with AjaiCore Aqua branding
+mkdir -p /etc/lightdm/lightdm.conf.d /etc/lightdm/lightdm-gtk-greeter.conf.d
+cat <<'EOF' > /etc/lightdm/lightdm.conf.d/50-ajaicore.conf
+[Seat:*]
+user-session=cinnamon
+greeter-session=slick-greeter
+greeter-hide-users=false
+greeter-show-manual-login=true
+EOF
+cat <<'EOF' > /etc/lightdm/slick-greeter.conf
+[Greeter]
+background=/usr/share/backgrounds/ajaicore/wallpaper.jpg
+draw-user-backgrounds=false
+draw-grid=false
+theme-name=WhiteSur-Dark
+icon-theme-name=Papirus-Dark
+font-name=Inter 10
+show-hostname=true
+show-power=true
+show-clock=true
+EOF
+cat <<'EOF' > /etc/lightdm/lightdm-gtk-greeter.conf.d/50-ajaicore.conf
+[greeter]
+background=/usr/share/backgrounds/ajaicore/wallpaper.jpg
+theme-name=WhiteSur-Dark
+icon-theme-name=Papirus-Dark
+font-name=Inter 10
+EOF
+mkdir -p /etc/on-your-own
+printf 'cinnamon\n' > /etc/on-your-own/current-desktop
+chmod 0644 /etc/lightdm/lightdm.conf.d/50-ajaicore.conf /etc/lightdm/slick-greeter.conf /etc/lightdm/lightdm-gtk-greeter.conf.d/50-ajaicore.conf /etc/on-your-own/current-desktop
 
-# Apply AjaiCore Aqua wallpaper and dark theme to COSMIC Greeter
-if id cosmic-greeter >/dev/null 2>&1; then
-    GREETER_COSMIC="/var/lib/cosmic-greeter/.config/cosmic"
-    mkdir -p "$GREETER_COSMIC/com.system76.CosmicBackground/v1" \
-             "$GREETER_COSMIC/com.system76.CosmicTheme.Mode/v1" \
-             "$GREETER_COSMIC/com.system76.CosmicTheme.Dark.Builder/v1" \
-             "$GREETER_COSMIC/com.system76.CosmicTheme.Dark.Builder/v2"
-    cp /etc/skel/.config/cosmic/com.system76.CosmicBackground/v1/all \
-       "$GREETER_COSMIC/com.system76.CosmicBackground/v1/all"
-    cp /etc/skel/.config/cosmic/com.system76.CosmicTheme.Mode/v1/is_dark \
-       "$GREETER_COSMIC/com.system76.CosmicTheme.Mode/v1/is_dark"
-    cp /etc/skel/.config/cosmic/com.system76.CosmicTheme.Dark.Builder/v1/accent \
-       "$GREETER_COSMIC/com.system76.CosmicTheme.Dark.Builder/v1/accent"
-    cp /etc/skel/.config/cosmic/com.system76.CosmicTheme.Dark.Builder/v2/accent \
-       "$GREETER_COSMIC/com.system76.CosmicTheme.Dark.Builder/v2/accent"
-    chown -R cosmic-greeter:cosmic-greeter /var/lib/cosmic-greeter/.config
-    chmod -R a+rX /var/lib/cosmic-greeter/.config
-fi

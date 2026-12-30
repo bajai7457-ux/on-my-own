@@ -1,0 +1,17 @@
+#!/bin/sh
+set -e
+
+echo "I: [AjaiCore] Preinstalling Bottles (com.usebottles.bottles) from official Flathub for offline first boot..."
+if ! command -v flatpak >/dev/null 2>&1; then
+    echo "E: flatpak is not installed!" >&2
+    exit 1
+fi
+
+flatpak remote-add --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+flatpak install --system -y --noninteractive flathub com.usebottles.bottles
+
+# Make Flatpak system repo readable by all users and export desktop entries
+chmod -R a+rX /var/lib/flatpak || true
+echo "I: [AjaiCore] Installed Flatpak packages:"
+flatpak list --system --columns=application,version,size || true
+du -sh /var/lib/flatpak || true

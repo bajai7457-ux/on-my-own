@@ -1,0 +1,37 @@
+# AjaiCore 1.7 Cinnamon — Default Desktop & Login Manager (LightDM)
+# No COSMIC, GNOME, or KDE Plasma packages are included in this ISO.
+# Other desktops can be installed on demand via Switch Desktop.
+cinnamon-core
+cinnamon
+cinnamon-session
+cinnamon-control-center
+cinnamon-settings-daemon
+nemo
+muffin
+gnome-terminal
+xdg-desktop-portal-gtk
+lightdm
+lightdm-gtk-greeter
+slick-greeter
+xserver-xorg
+xserver-xorg-input-all
+xauth
+xinit
+dbus-x11
+network-manager-gnome
+mate-polkit
+pipewire
+pipewire-pulse
+pipewire-alsa
+wireplumber
+bluez
+blueman
+xdg-user-dirs
+xdg-utils
+fonts-noto-core
+fonts-noto-color-emoji
+fonts-liberation2
+fonts-dejavu-core
+desktop-file-utils
+papirus-icon-theme
+dconf-cli

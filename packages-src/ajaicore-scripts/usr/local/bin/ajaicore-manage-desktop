@@ -772,8 +772,33 @@ case "$ACTION" in
         echo "=== ${LABEL} removed safely! COSMIC and all other installed desktops remain intact. ==="
         ;;
 
+    switch-to-cinnamon)
+        require_root
+        if is_live; then
+            echo "ERROR: Switch to Cinnamon is only available on an installed system." >&2
+            exit 3
+        fi
+        exec "$0" install cinnamon
+        ;;
+
+    rescue-cinnamon)
+        require_root
+        echo "=== [$(date -Is)] Rescue: restoring Cinnamon + LightDM ==="
+        if ! de_is_installed cinnamon; then
+            echo "ERROR: Cinnamon is not installed. Run: sudo ajaicore-manage-desktop install cinnamon" >&2
+            exit 1
+        fi
+        OLD_DE="$(current_desktop)"
+        backup_user_and_system_settings "$OLD_DE" "cinnamon"
+        swap_isolated_desktop_profile "$OLD_DE" "cinnamon"
+        set_single_display_manager "cinnamon"
+        configure_default_session "cinnamon"
+        systemctl restart lightdm.service || true
+        echo "=== Cinnamon + LightDM restored! ==="
+        ;;
+
     *)
-        echo "Usage: $0 <status|install|switch|remove|rescue-cosmic> [cosmic|gnome|kde|xfce|cinnamon]" >&2
+        echo "Usage: $0 <status|install|switch|remove|switch-to-cinnamon|rescue-cinnamon|rescue-cosmic> [cosmic|gnome|kde|xfce|cinnamon]" >&2
         exit 1
         ;;
 esac
