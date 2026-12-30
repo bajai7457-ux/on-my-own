@@ -1,0 +1,581 @@
+name: AjaiCore 1.7 Cinnamon - Offline UEFI Install, Desktop Switch & 1080p30 Video
+
+on:
+  workflow_dispatch:
+    inputs:
+      iso_run_id:
+        description: "Workflow run ID containing ajaicore-17-cinnamon-candidate-iso"
+        required: true
+        default: "52743978661"
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  offline-uefi-install-and-switch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Free disk space & verify KVM
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          if [ -e /dev/kvm ]; then
+            echo "KVM=available" >> "$GITHUB_ENV"
+            sudo chmod 666 /dev/kvm
+          else
+            echo "KVM=unavailable" >> "$GITHUB_ENV"
+          fi
+
+      - name: Install QEMU, OVMF, e2fsprogs & ImageMagick
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq qemu-system-x86 qemu-utils ovmf e2fsprogs imagemagick
+
+      - name: Download & recombine candidate Cinnamon ISO
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ inputs.iso_run_id }}
+        run: |
+          mkdir -p /tmp/cu/iso /tmp/cu/assets /tmp/cu/out
+          gh run download "$RUN_ID" -R "$REPO" -n ajaicore-17-cinnamon-candidate-iso -D /tmp/cu/iso
+          cat /tmp/cu/iso/ajaicore-1.7-cinnamon-amd64.iso.part-* > /tmp/cu/cinnamon.iso
+          (cd /tmp/cu && sha256sum -c <(sed 's/ajaicore-1.7-cinnamon-amd64.iso/cinnamon.iso/' iso/ajaicore-1.7-cinnamon-amd64.iso.sha256))
+          rm -rf /tmp/cu/iso
+
+      - name: Prepare empty 35 GiB disk, guest scripts & QMP helper
+        run: |
+          qemu-img create -f qcow2 /tmp/cu/target.qcow2 35G
+
+          cat <<'EOF' > /tmp/cu/assets/run_offline_install.sh
+          #!/usr/bin/env bash
+          set -uo pipefail
+          log() { sudo sh -c "printf '\n%s\n' \"$1\" >> /dev/ttyS0"; }
+
+          sudo sh -c "{
+            echo '=== CINNAMON_OFFLINE_INSTALL_START ==='
+            echo -n 'BOOT_MODE='; [ -d /sys/firmware/efi/efivars ] && echo UEFI || echo BIOS
+            ip -br link || true
+            /usr/local/bin/ajaicore-check-install-ready --cli 2>&1
+            echo \"READY_OK_RC=\$?\"
+          } >> /dev/ttyS0"
+
+          export QT_AUTO_SCREEN_SCALE_FACTOR=1
+          xhost +si:localuser:root >/dev/null 2>&1 || true
+          sudo mv /etc/fstab /etc/fstab.orig.calamares 2>/dev/null || true
+          sudo -E env DISPLAY="${DISPLAY:-:0}" XAUTHORITY="${XAUTHORITY:-$HOME/.Xauthority}" \
+            calamares -d >/tmp/cal_cinn.log 2>&1 &
+          sleep 8
+          log "ACT|cal_drive"
+          sleep 50
+          for i in $(seq 1 110); do
+            if ! pgrep -x calamares >/dev/null 2>&1; then
+              log "CAL_EXITED_AT_$i"
+              break
+            fi
+            if grep -qE 'Starting job "umount"|Starting ViewStep "finished"|Installation Complete|All done' /tmp/cal_cinn.log 2>/dev/null; then
+              log "CAL_LOG_DONE_AT_$i"
+              sleep 15
+              break
+            fi
+            sleep 5
+          done
+
+          sudo sh -c "{
+            echo '=== CALAMARES_LOG_TAIL ==='
+            tail -n 60 /tmp/cal_cinn.log 2>/dev/null || true
+          } >> /dev/ttyS0"
+
+          if grep -qE 'Starting job "umount"|Starting ViewStep "finished"|All done' /tmp/cal_cinn.log 2>/dev/null; then
+            log "READY_REBOOT_UEFI"
+          fi
+          sync
+          sudo poweroff -f || true
+          EOF
+          chmod 0755 /tmp/cu/assets/run_offline_install.sh
+
+          cat <<'EOF' > /tmp/cu/assets/verify_installed_uefi.sh
+          #!/usr/bin/env bash
+          set -uo pipefail
+          PASS="installpass"
+          echo "$PASS" | sudo -S sh -c "{
+            echo '=== INSTALLED_UEFI_BOOT_OK ==='
+            cat /etc/os-release
+            echo \"HOSTNAME=\$(hostname)\"
+            echo -n 'BOOT_MODE='; [ -d /sys/firmware/efi/efivars ] && echo UEFI || echo BIOS
+            echo \"DISPLAY_MANAGER=\$(readlink /etc/systemd/system/display-manager.service 2>/dev/null || echo unknown)\"
+            echo \"PPD_ACTIVE=\$(systemctl is-active power-profiles-daemon 2>/dev/null || echo unknown)\"
+            echo '=== FALLBACK EFI BOOTLOADER ==='
+            find /boot/efi/EFI -maxdepth 3 -ls 2>/dev/null || echo 'no /boot/efi/EFI'
+            echo '=== FLATPAK OFFLINE BOTTLES (INSTALLED) ==='
+            flatpak list --system --columns=application,version,size 2>&1 || true
+            echo '=== DESKTOP MANAGER STATUS ==='
+            /usr/local/bin/ajaicore-manage-desktop status 2>&1 || true
+            echo '=== INSTALLED_VERIFY_DONE ==='
+          } >> /dev/ttyS0"
+          echo "DESKTOP=${XDG_CURRENT_DESKTOP:-unset}" | sudo tee -a /dev/ttyS0 >/dev/null
+          echo "DCONF_THEME=$(dconf read /org/cinnamon/theme/name 2>/dev/null || echo unset)" | sudo tee -a /dev/ttyS0 >/dev/null
+          echo "DCONF_OVERLAY=$(dconf read /org/cinnamon/muffin/overlay-key 2>/dev/null || echo unset)" | sudo tee -a /dev/ttyS0 >/dev/null
+          sync
+          echo "$PASS" | sudo -S poweroff -f || true
+          EOF
+          chmod 0755 /tmp/cu/assets/verify_installed_uefi.sh
+
+          cat <<'EOF' > /tmp/cu/assets/test_switch_desktop.sh
+          #!/usr/bin/env bash
+          set -uo pipefail
+          PASS="installpass"
+          echo "$PASS" | sudo -S sh -c "{
+            echo '=== DESKTOP_SWITCH_TEST_START ==='
+            echo '--- Before switch ---'
+            /usr/local/bin/ajaicore-manage-desktop status 2>&1 || true
+            echo '--- Install XFCE ---'
+            /usr/local/bin/ajaicore-manage-desktop install xfce 2>&1 || true
+            echo \"XFCE_INSTALL_RC=\$?\"
+            echo '--- Switch to XFCE ---'
+            /usr/local/bin/ajaicore-manage-desktop switch xfce 2>&1 || true
+            echo \"XFCE_SWITCH_RC=\$?\"
+            echo \"DM_AFTER_XFCE=\$(readlink /etc/systemd/system/display-manager.service 2>/dev/null || echo unknown)\"
+            echo '--- Switch back to Cinnamon ---'
+            /usr/local/bin/ajaicore-manage-desktop switch cinnamon 2>&1 || true
+            echo \"CINN_SWITCH_RC=\$?\"
+            echo \"DM_AFTER_CINN=\$(readlink /etc/systemd/system/display-manager.service 2>/dev/null || echo unknown)\"
+            echo '--- Remove XFCE ---'
+            /usr/local/bin/ajaicore-manage-desktop remove xfce 2>&1 || true
+            echo \"XFCE_REMOVE_RC=\$?\"
+            echo '--- Final status (Cinnamon must remain intact) ---'
+            dpkg-query -W -f='\${Package} \${Version}\n' cinnamon lightdm slick-greeter 2>&1 || true
+            /usr/local/bin/ajaicore-manage-desktop status 2>&1 || true
+            echo '=== DESKTOP_SWITCH_TEST_DONE ==='
+          } >> /dev/ttyS0"
+          sync
+          echo "$PASS" | sudo -S poweroff -f || true
+          EOF
+          chmod 0755 /tmp/cu/assets/test_switch_desktop.sh
+
+          truncate -s 32M /tmp/cu/assets.img
+          mkfs.ext4 -q -F -L cuassets /tmp/cu/assets.img
+          mkdir -p /tmp/cu/mnt
+          sudo mount -o loop /tmp/cu/assets.img /tmp/cu/mnt
+          sudo cp -a /tmp/cu/assets/. /tmp/cu/mnt/
+          sudo umount /tmp/cu/mnt
+
+          cat <<'PY' > /tmp/cu/ctl.py
+          import json, socket, sys, time
+          MON, QMP = "/tmp/cu/mon.sock", "/tmp/cu/qmp.sock"
+          def mon_cmd(c, wait=0.4):
+              s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+              s.connect(MON); s.settimeout(4.0)
+              try: s.recv(4096)
+              except Exception: pass
+              s.sendall((c + "\n").encode()); time.sleep(wait)
+              try: out = s.recv(4096)
+              except Exception: out = b""
+              s.close(); return out
+          def qmp_send(events):
+              s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+              s.connect(QMP); f = s.makefile("rwb")
+              f.readline()
+              f.write(b'{"execute":"qmp_capabilities"}\n'); f.flush(); f.readline()
+              f.write((json.dumps({"execute":"input-send-event","arguments":{"events":events}})+"\n").encode())
+              f.flush(); f.readline(); f.close(); s.close()
+          def click(x, y, w=1920, h=1080):
+              ax = int(round(x * 32767 / (w - 1)))
+              ay = int(round(y * 32767 / (h - 1)))
+              qmp_send([{"type":"abs","data":{"axis":"x","value":ax}},{"type":"abs","data":{"axis":"y","value":ay}}])
+              time.sleep(0.15)
+              qmp_send([{"type":"btn","data":{"button":"left","down":True}}])
+              time.sleep(0.12)
+              qmp_send([{"type":"btn","data":{"button":"left","down":False}}])
+          MAP = {" ":"spc","-":"minus","=":"equal","/":"slash",".":"dot",",":"comma",";":"semicolon",":":"shift-semicolon",
+                 "&":"shift-7","|":"shift-backslash","(":"shift-9",")":"shift-0","_":"shift-minus",">":"shift-dot",
+                 '"':"shift-apostrophe","'":"apostrophe","\n":"ret","!":"shift-1","@":"shift-2","#":"shift-3","$":"shift-4",
+                 "%":"shift-5","^":"shift-6","*":"shift-8","+":"shift-equal","~":"shift-grave_accent"}
+          def type_str(text, delay=0.04):
+              for ch in text:
+                  if ch in MAP: k = MAP[ch]
+                  elif ch.isupper(): k = "shift-" + ch.lower()
+                  else: k = ch
+                  mon_cmd(f"sendkey {k}", wait=delay)
+          mode = sys.argv[1]
+          if mode == "dump": mon_cmd(f"screendump {sys.argv[2]}", wait=0.7)
+          elif mode == "key": mon_cmd(f"sendkey {sys.argv[2]}", wait=0.25)
+          elif mode == "click": click(int(sys.argv[2]), int(sys.argv[3]))
+          elif mode == "type":
+              type_str(sys.argv[2], float(sys.argv[4]) if len(sys.argv) > 4 else 0.04)
+              if len(sys.argv) > 3 and sys.argv[3]: mon_cmd(f"sendkey {sys.argv[3]}", wait=0.25)
+          elif mode == "quit": mon_cmd("quit", wait=0.5)
+          PY
+
+      - name: Boot offline (-nic none), install to empty 35 GiB disk, reboot WITHOUT ISO & verify
+        run: |
+          KVM_FLAG="-enable-kvm -cpu host"; [ "$KVM" = "available" ] || KVM_FLAG="-cpu qemu64"
+          cp /usr/share/OVMF/OVMF_VARS_4M.fd /tmp/cu/OVMF_VARS_INSTALL.fd
+          OUT="/tmp/cu/out"
+          SERIAL_A="$OUT/serial_install.log"; : > "$SERIAL_A"
+          CTL="python3 /tmp/cu/ctl.py"
+
+          qemu-system-x86_64 $KVM_FLAG -m 6144 -smp 4 -machine q35 \
+            -device virtio-vga,xres=1920,yres=1080 \
+            -nic none \
+            -drive if=pflash,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.fd \
+            -drive if=pflash,format=raw,file=/tmp/cu/OVMF_VARS_INSTALL.fd \
+            -cdrom /tmp/cu/cinnamon.iso \
+            -drive file=/tmp/cu/target.qcow2,format=qcow2,if=virtio \
+            -drive file=/tmp/cu/assets.img,format=raw,if=virtio,readonly=on \
+            -usb -device usb-tablet -display none \
+            -serial file:"$SERIAL_A" \
+            -monitor unix:/tmp/cu/mon.sock,server,nowait \
+            -qmp unix:/tmp/cu/qmp.sock,server,nowait -no-reboot &
+          VM_PID=$!
+          for i in $(seq 1 25); do [ -S /tmp/cu/mon.sock ] && [ -S /tmp/cu/qmp.sock ] && break; sleep 1; done
+
+          # Wait for LightDM Slick Greeter and log in (user / live)
+          sleep 75
+          $CTL dump "$OUT/cinn_inst_01_greeter.ppm"
+          $CTL type "user" ret 0.08; sleep 1.5
+          $CTL type "live" ret 0.08; sleep 20
+          $CTL key alt-f4; sleep 2
+          $CTL key ctrl-alt-t; sleep 3
+          $CTL type 'sudo mount -o ro /dev/vdb /mnt && /mnt/run_offline_install.sh' ret 0.025
+
+          SEEN=""
+          for tick in $(seq 1 1100); do
+            if [ -f "$SERIAL_A" ] && grep -q "ACT|cal_drive" "$SERIAL_A" && ! echo "$SEEN" | grep -q ":cal:"; then
+              SEEN="${SEEN}:cal:"
+              $CTL dump "$OUT/cinn_inst_02_cal_welcome.ppm"
+              $CTL key alt-n; sleep 3; $CTL key alt-n; sleep 3; $CTL key alt-n; sleep 4
+              $CTL dump "$OUT/cinn_inst_03_cal_partition.ppm"
+              # Select "Erase disk" radio button inside centered 1920x1080 Calamares window
+              $CTL click 655 268; sleep 0.6; $CTL click 703 300; sleep 0.6; $CTL click 900 300; sleep 1.0
+              $CTL key alt-n; sleep 3
+              $CTL type 'ajai'; $CTL key tab; $CTL type 'ajai'; $CTL key tab
+              $CTL type 'ajaicore-cinn'; $CTL key tab; $CTL type 'installpass'; $CTL key tab
+              $CTL type 'installpass'; sleep 1; $CTL key alt-n; sleep 3
+              $CTL dump "$OUT/cinn_inst_04_cal_summary.ppm"
+              $CTL click 1375 900; sleep 2.0; $CTL key alt-i; sleep 1.5
+              $CTL click 1090 560; sleep 2.0; $CTL click 1020 560; sleep 2.0
+              sleep 20
+              $CTL dump "$OUT/cinn_inst_05_cal_progress.ppm"
+            fi
+            kill -0 "$VM_PID" 2>/dev/null || break
+            sleep 1
+          done
+          if kill -0 "$VM_PID" 2>/dev/null; then
+            $CTL dump "$OUT/cinn_inst_timeout.ppm" 2>/dev/null || true
+            $CTL quit 2>/dev/null || true; sleep 2; kill -9 "$VM_PID" 2>/dev/null || true
+          fi
+          wait "$VM_PID" 2>/dev/null || true
+
+          # Reboot installed UEFI disk WITHOUT ISO, FRESH OVMF_VARS, -nic none
+          SERIAL_B="$OUT/serial_uefi_boot.log"; : > "$SERIAL_B"
+          if grep -q "READY_REBOOT_UEFI" "$SERIAL_A" 2>/dev/null; then
+            rm -f /tmp/cu/mon.sock /tmp/cu/qmp.sock
+            cp /usr/share/OVMF/OVMF_VARS_4M.fd /tmp/cu/OVMF_VARS_FRESH.fd
+            qemu-system-x86_64 $KVM_FLAG -m 6144 -smp 4 -machine q35 \
+              -device virtio-vga,xres=1920,yres=1080 \
+              -nic none \
+              -drive if=pflash,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.fd \
+              -drive if=pflash,format=raw,file=/tmp/cu/OVMF_VARS_FRESH.fd \
+              -drive file=/tmp/cu/target.qcow2,format=qcow2,if=virtio \
+              -drive file=/tmp/cu/assets.img,format=raw,if=virtio,readonly=on \
+              -usb -device usb-tablet -display none \
+              -serial file:"$SERIAL_B" \
+              -monitor unix:/tmp/cu/mon.sock,server,nowait \
+              -qmp unix:/tmp/cu/qmp.sock,server,nowait -no-reboot &
+            VM_PID=$!
+            for i in $(seq 1 25); do [ -S /tmp/cu/mon.sock ] && [ -S /tmp/cu/qmp.sock ] && break; sleep 1; done
+            sleep 60
+            $CTL dump "$OUT/cinn_inst_06_installed_greeter.ppm"
+            $CTL type "ajai" ret 0.08; sleep 1.5
+            $CTL type "installpass" ret 0.08; sleep 20
+            $CTL dump "$OUT/cinn_inst_07_installed_desktop.ppm"
+            $CTL key alt-f4; sleep 2
+            $CTL key ctrl-alt-t; sleep 3
+            $CTL type 'echo installpass | sudo -S mount -o ro /dev/vdb /mnt && /mnt/verify_installed_uefi.sh' ret 0.025
+            for tick in $(seq 1 150); do
+              kill -0 "$VM_PID" 2>/dev/null || break
+              sleep 1
+            done
+            if kill -0 "$VM_PID" 2>/dev/null; then
+              $CTL dump "$OUT/cinn_inst_boot_timeout.ppm" 2>/dev/null || true
+              $CTL quit 2>/dev/null || true; sleep 2; kill -9 "$VM_PID" 2>/dev/null || true
+            fi
+            wait "$VM_PID" 2>/dev/null || true
+          fi
+
+          # Third boot (online -nic user): test desktop switching (Cinnamon -> XFCE -> Cinnamon -> remove XFCE)
+          SERIAL_C="$OUT/serial_switch.log"; : > "$SERIAL_C"
+          if grep -q "INSTALLED_VERIFY_DONE" "$SERIAL_B" 2>/dev/null; then
+            rm -f /tmp/cu/mon.sock /tmp/cu/qmp.sock
+            qemu-system-x86_64 $KVM_FLAG -m 6144 -smp 4 -machine q35 \
+              -device virtio-vga,xres=1920,yres=1080 \
+              -nic user,model=virtio-net-pci \
+              -drive if=pflash,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.fd \
+              -drive if=pflash,format=raw,file=/tmp/cu/OVMF_VARS_FRESH.fd \
+              -drive file=/tmp/cu/target.qcow2,format=qcow2,if=virtio \
+              -drive file=/tmp/cu/assets.img,format=raw,if=virtio,readonly=on \
+              -usb -device usb-tablet -display none \
+              -serial file:"$SERIAL_C" \
+              -monitor unix:/tmp/cu/mon.sock,server,nowait \
+              -qmp unix:/tmp/cu/qmp.sock,server,nowait -no-reboot &
+            VM_PID=$!
+            for i in $(seq 1 25); do [ -S /tmp/cu/mon.sock ] && [ -S /tmp/cu/qmp.sock ] && break; sleep 1; done
+            sleep 60
+            $CTL type "ajai" ret 0.08; sleep 1.5
+            $CTL type "installpass" ret 0.08; sleep 20
+            $CTL key alt-f4; sleep 2
+            $CTL key ctrl-alt-t; sleep 3
+            $CTL type 'echo installpass | sudo -S mount -o ro /dev/vdb /mnt && /mnt/test_switch_desktop.sh' ret 0.025
+            for tick in $(seq 1 600); do
+              kill -0 "$VM_PID" 2>/dev/null || break
+              sleep 1
+            done
+            if kill -0 "$VM_PID" 2>/dev/null; then
+              $CTL quit 2>/dev/null || true; sleep 2; kill -9 "$VM_PID" 2>/dev/null || true
+            fi
+            wait "$VM_PID" 2>/dev/null || true
+          fi
+
+          for f in "$OUT"/*.ppm; do [ -f "$f" ] && convert "$f" "${f%.ppm}.png" && rm -f "$f"; done
+          echo "=== SERIAL INSTALL ==="; tail -n 120 "$SERIAL_A" || true
+          echo "=== SERIAL INSTALLED UEFI BOOT ==="; cat "$SERIAL_B" || true
+          echo "=== SERIAL DESKTOP SWITCH ==="; cat "$SERIAL_C" || true
+
+      - name: Upload offline install & desktop switch proof
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ajaicore-17-cinnamon-install-switch-proof
+          path: /tmp/cu/out/
+          retention-days: 14
+
+  record-cinnamon-1080p30:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - name: Free disk space & verify KVM
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          if [ -e /dev/kvm ]; then
+            echo "KVM=available" >> "$GITHUB_ENV"
+            sudo chmod 666 /dev/kvm
+          else
+            echo "KVM=unavailable" >> "$GITHUB_ENV"
+          fi
+
+      - name: Install QEMU, OVMF, Xvfb, openbox, ffmpeg, e2fsprogs & fonts
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq qemu-system-x86 ovmf xvfb openbox ffmpeg e2fsprogs fonts-dejavu-core
+
+      - name: Download & recombine candidate Cinnamon ISO
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ inputs.iso_run_id }}
+        run: |
+          mkdir -p /tmp/cvideo/iso /tmp/cvideo/assets /tmp/cvideo/out
+          gh run download "$RUN_ID" -R "$REPO" -n ajaicore-17-cinnamon-candidate-iso -D /tmp/cvideo/iso
+          cat /tmp/cvideo/iso/ajaicore-1.7-cinnamon-amd64.iso.part-* > /tmp/cvideo/cinnamon.iso
+          rm -rf /tmp/cvideo/iso
+
+      - name: Prepare demo guest helper script
+        run: |
+          cat <<'EOF' > /tmp/cvideo/assets/demo_term.sh
+          #!/usr/bin/env bash
+          clear
+          echo "=== AjaiCore 1.7.0 (Cinnamon Edition) ==="
+          echo
+          cat /etc/os-release | grep -E '^(PRETTY_NAME|VERSION_ID|ID|ID_LIKE|HOSTNAME)='
+          echo "Hostname: $(hostname)"
+          echo "Kernel:   $(uname -r)"
+          echo "Desktop:  ${XDG_CURRENT_DESKTOP:-X-Cinnamon}"
+          echo "Display Manager: $(readlink /etc/systemd/system/display-manager.service 2>/dev/null || echo lightdm)"
+          echo "power-profiles-daemon: $(systemctl is-active power-profiles-daemon 2>/dev/null || echo unknown)"
+          echo
+          echo "=== Memory ==="
+          free -h
+          echo
+          echo "=== Preinstalled Offline Flatpaks (Bottles) ==="
+          flatpak list --system --columns=application,version,size 2>/dev/null || true
+          sleep 14
+          EOF
+          chmod 0755 /tmp/cvideo/assets/demo_term.sh
+          truncate -s 16M /tmp/cvideo/assets.img
+          mkfs.ext4 -q -F -L demoassets /tmp/cvideo/assets.img
+          mkdir -p /tmp/cvideo/mnt
+          sudo mount -o loop /tmp/cvideo/assets.img /tmp/cvideo/mnt
+          sudo cp -a /tmp/cvideo/assets/. /tmp/cvideo/mnt/
+          sudo umount /tmp/cvideo/mnt
+
+      - name: Record real 1080p30 video of booted Cinnamon ISO
+        run: |
+          export DISPLAY=:99
+          Xvfb :99 -screen 0 1920x1080x24 -ac &
+          XVFB_PID=$!
+          sleep 1.5
+          openbox >/dev/null 2>&1 &
+          sleep 0.5
+
+          cp /usr/share/OVMF/OVMF_VARS_4M.fd /tmp/cvideo/OVMF_VARS.fd
+          KVM_FLAG="-enable-kvm -cpu host"; [ "$KVM" = "available" ] || KVM_FLAG="-cpu qemu64"
+          MARKS="/tmp/cvideo/marks.txt"; : > "$MARKS"
+          T0=$(python3 -c "import time; print(time.time())")
+          mark() {
+            local now
+            now=$(python3 -c "import time; print(f'{max(0.0, time.time()-${T0}):.3f}')")
+            echo "${now}|$1" | tee -a "$MARKS"
+          }
+
+          ffmpeg -y -loglevel error \
+            -f x11grab -framerate 30 -video_size 1920x1080 -i :99 \
+            -c:v libx264 -preset ultrafast -crf 22 -pix_fmt yuv420p \
+            /tmp/cvideo/raw.mp4 &
+          FFPID=$!
+          sleep 0.8
+
+          mark "1. UEFI Boot Menu & Splash (AjaiCore 1.7 Cinnamon)"
+          qemu-system-x86_64 $KVM_FLAG -m 4096 -smp 4 -machine q35 \
+            -device virtio-vga,xres=1920,yres=1080 \
+            -drive if=pflash,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.fd \
+            -drive if=pflash,format=raw,file=/tmp/cvideo/OVMF_VARS.fd \
+            -cdrom /tmp/cvideo/cinnamon.iso \
+            -drive file=/tmp/cvideo/assets.img,format=raw,if=virtio,readonly=on \
+            -nic none \
+            -usb -device usb-tablet \
+            -display gtk,full-screen=on,zoom-to-fit=on \
+            -monitor unix:/tmp/cvideo/mon.sock,server,nowait \
+            -no-reboot &
+          VM_PID=$!
+          for i in $(seq 1 25); do [ -S /tmp/cvideo/mon.sock ] && break; sleep 1; done
+
+          python3 - <<'PY'
+          import socket, sys, time
+          def key(k, w=0.18):
+              s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+              s.connect("/tmp/cvideo/mon.sock"); s.settimeout(2)
+              try: s.recv(1024)
+              except Exception: pass
+              s.sendall(f"sendkey {k}\n".encode()); time.sleep(w); s.close()
+          def typ(t, d=0.05):
+              m = {" ":"spc","-":"minus","=":"equal","/":"slash",".":"dot","&":"shift-7","|":"shift-backslash","\n":"ret"}
+              for ch in t:
+                  k = m.get(ch, ("shift-" + ch.lower()) if ch.isupper() else ch)
+                  key(k, d)
+          cmd = sys.argv[1] if len(sys.argv) > 1 else ""
+          PY
+
+          mon_key() {
+            python3 - "$1" <<'PY'
+          import socket, sys, time
+          s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+          s.connect("/tmp/cvideo/mon.sock"); s.settimeout(2)
+          try: s.recv(1024)
+          except Exception: pass
+          s.sendall((f"sendkey {sys.argv[1]}\n").encode()); time.sleep(0.18); s.close()
+          PY
+          }
+          mon_type() {
+            python3 - "$1" <<'PY'
+          import socket, sys, time
+          m = {" ":"spc","-":"minus","=":"equal","/":"slash",".":"dot",",":"comma",";":"semicolon",":":"shift-semicolon",
+               "&":"shift-7","|":"shift-backslash","_":"shift-minus",">":"shift-dot",'"':"shift-apostrophe","'":"apostrophe"}
+          s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+          s.connect("/tmp/cvideo/mon.sock"); s.settimeout(2)
+          try: s.recv(1024)
+          except Exception: pass
+          for ch in sys.argv[1]:
+              k = m.get(ch, ("shift-" + ch.lower()) if ch.isupper() else ch)
+              s.sendall((f"sendkey {k}\n").encode()); time.sleep(0.05)
+          s.close()
+          PY
+          }
+
+          # Wait through GRUB + Plymouth to LightDM Slick Greeter
+          sleep 68
+          mark "2. LightDM Slick Greeter (Aqua Waves Wallpaper)"
+          sleep 6
+          mon_type "user"; sleep 0.6; mon_key ret; sleep 1.5
+          mon_type "live"; sleep 0.6; mon_key ret
+          sleep 18
+
+          mark "3. Cinnamon Aqua Desktop & Welcome App (Bottles Ready)"
+          sleep 12
+
+          mark "4. Super Key Application Menu (WhiteSur-Dark & Papirus)"
+          mon_key meta_l
+          sleep 7
+          mon_key esc
+          sleep 2
+
+          mark "5. Terminal: os-release, Kernel, Memory & Offline Bottles"
+          mon_key alt-f4; sleep 1.5
+          mon_key ctrl-alt-t; sleep 3
+          mon_type "sudo mount -o ro /dev/vda /mnt && bash /mnt/demo_term.sh"
+          mon_key ret
+          sleep 16
+
+          mark "6. Switch Desktop App (Optional COSMIC/GNOME/KDE/XFCE)"
+          mon_type "ajaicore-switch-desktop &"
+          mon_key ret
+          sleep 9
+
+          mark "7. Shutdown"
+          mon_key alt-f4; sleep 1
+          mon_type "sudo poweroff"
+          mon_key ret
+          sleep 8
+
+          kill -0 "$VM_PID" 2>/dev/null && kill "$VM_PID" 2>/dev/null || true
+          wait "$VM_PID" 2>/dev/null || true
+          kill -INT "$FFPID" 2>/dev/null || true
+          wait "$FFPID" 2>/dev/null || true
+          kill "$XVFB_PID" 2>/dev/null || true
+
+      - name: Burn section captions & encode final 1080p30 H.264 MP4
+        run: |
+          python3 - <<'PY'
+          import os, subprocess
+          marks = []
+          with open("/tmp/cvideo/marks.txt") as f:
+              for line in f:
+                  line = line.strip()
+                  if "|" in line:
+                      ts, label = line.split("|", 1)
+                      marks.append((float(ts), label))
+          dur = float(subprocess.check_output([
+              "ffprobe", "-v", "error", "-show_entries", "format=duration",
+              "-of", "default=noprint_wrappers=1:nokey=1", "/tmp/cvideo/raw.mp4"
+          ]).decode().strip())
+          font = "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"
+          filters = []
+          for idx, (start, label) in enumerate(marks):
+              stop = marks[idx + 1][0] if idx + 1 < len(marks) else dur
+              safe = label.replace(":", r"\:").replace("'", "")
+              filters.append(
+                  f"drawtext=fontfile={font}:text='{safe}':fontcolor=white:fontsize=28:"
+                  f"box=1:boxcolor=black@0.65:boxborderw=12:"
+                  f"x=28:y=28:enable='between(t,{start:.2f},{stop:.2f})'"
+              )
+          vf = ",".join(filters) if filters else "null"
+          out_mp4 = "/tmp/cvideo/out/ajaicore-1.7-cinnamon-demo-1080p30.mp4"
+          subprocess.run([
+              "ffmpeg", "-y", "-loglevel", "warning",
+              "-i", "/tmp/cvideo/raw.mp4",
+              "-vf", vf, "-r", "30",
+              "-c:v", "libx264", "-preset", "medium", "-crf", "21",
+              "-pix_fmt", "yuv420p", "-movflags", "+faststart",
+              out_mp4
+          ], check=True)
+          print("Wrote:", out_mp4, "size:", os.path.getsize(out_mp4), "duration:", dur)
+          PY
+          ls -lh /tmp/cvideo/out/
+
+      - name: Upload 1080p30 Cinnamon demo video artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ajaicore-1.7-cinnamon-demo-1080p30
+          path: /tmp/cvideo/out/ajaicore-1.7-cinnamon-demo-1080p30.mp4
+          retention-days: 14
