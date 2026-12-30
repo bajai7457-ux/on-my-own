@@ -74,7 +74,7 @@ jobs:
           sleep 8
           log "ACT|cal_drive"
           sleep 50
-          for i in $(seq 1 110); do
+          for i in $(seq 1 180); do
             if ! pgrep -x calamares >/dev/null 2>&1; then
               log "CAL_EXITED_AT_$i"
               break
