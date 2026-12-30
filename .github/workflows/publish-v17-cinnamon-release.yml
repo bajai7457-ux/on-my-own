@@ -1,0 +1,117 @@
+name: Publish AjaiCore v1.7 Cinnamon GitHub Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      iso_run_id:
+        description: "Workflow run ID containing ajaicore-17-cinnamon-candidate-iso"
+        required: true
+        default: "52743978661"
+      video_run_id:
+        description: "Workflow run ID containing ajaicore-1.7-cinnamon-demo-1080p30"
+        required: true
+
+permissions:
+  contents: write
+  actions: read
+
+jobs:
+  publish-v17-cinnamon:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Download verified Cinnamon ISO parts & 1080p30 demo video
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          ISO_RUN_ID: ${{ inputs.iso_run_id }}
+          VIDEO_RUN_ID: ${{ inputs.video_run_id }}
+        run: |
+          mkdir -p /tmp/cinn-rel/iso /tmp/cinn-rel/video
+          gh run download "$ISO_RUN_ID" -R "$REPO" -n ajaicore-17-cinnamon-candidate-iso -D /tmp/cinn-rel/iso
+          gh run download "$VIDEO_RUN_ID" -R "$REPO" -n ajaicore-1.7-cinnamon-demo-1080p30 -D /tmp/cinn-rel/video
+          ls -lh /tmp/cinn-rel/iso/ /tmp/cinn-rel/video/
+
+      - name: Verify ISO SHA-256 & video file
+        run: |
+          EXPECTED="1fabb21cc375626da0b4f827b7861028667f492327f9b80293c718d1e87c055a"
+          ACTUAL="$(cat /tmp/cinn-rel/iso/ajaicore-1.7-cinnamon-amd64.iso.part-* | sha256sum | awk '{print $1}')"
+          echo "Expected: $EXPECTED"
+          echo "Actual:   $ACTUAL"
+          if [ "$ACTUAL" != "$EXPECTED" ]; then
+            echo "E: SHA-256 mismatch!" >&2
+            exit 1
+          fi
+          VIDEO="$(find /tmp/cinn-rel/video -name '*.mp4' -print -quit)"
+          if [ -z "$VIDEO" ] || [ ! -s "$VIDEO" ]; then
+            echo "E: Missing or empty MP4 demo video!" >&2
+            exit 1
+          fi
+          cp -f "$VIDEO" /tmp/cinn-rel/ajaicore-1.7-cinnamon-demo-1080p30.mp4
+          cp -f scripts/combine-ajaicore-1.7-cinnamon-iso.cmd /tmp/cinn-rel/combine-ajaicore-1.7-cinnamon-iso.cmd
+          ls -lh /tmp/cinn-rel/
+
+      - name: Create public GitHub Release v1.7-cinnamon and upload assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          cat <<'EOF' > /tmp/cinn-rel/notes.md
+          # AjaiCore Linux v1.7 Cinnamon Edition (Debian Testing / forky, amd64)
+
+          AjaiCore 1.7 with **Cinnamon + LightDM (Slick Greeter)** as the sole default desktop and **Bottles preinstalled offline** from official Flathub.
+
+          ## What's New
+          - **Cinnamon + LightDM only on ISO:** COSMIC, GNOME, KDE Plasma, GDM, and SDDM are removed from the ISO and available on demand via **Switch Desktop**.
+          - **Aqua-inspired Cinnamon layout:** Top bar + centered bottom dock, `WhiteSur-Dark` theme, `Papirus-Dark` icons, `Inter 10` UI font, `JetBrains Mono 10` terminal font, left-side window controls, `Super` key opens the application menu, Aqua Waves wallpaper, and `power-profiles-daemon` + `upower` enabled.
+          - **Offline Bottles (`com.usebottles.bottles` 67.13):** Preinstalled from official Flathub with full GNOME/GL/GL32/i386/Wine runtimes (`3.954 GiB` SquashFS, `46.9 MiB` spare under 4 GiB).
+          - **One-click Office & Creative apps in Welcome:** LibreOffice, GIMP, Inkscape, Kdenlive, OBS Studio, Audacity, and Podman moved to the Welcome app to keep the live SquashFS under 4 GiB.
+          - **Proton & Windows Apps (`1.7.0-6`):**
+            - Fixes NUL-byte argument bug (`RSCode.lnk`) and blind retry after launch.
+            - Per-app Proton version selector (`UMU-Proton` / `GE-Proton` / custom) used by both **Launch** and **Applications**.
+            - Automatic prefix backup before changing Proton versions.
+            - Missing DLL detection (e.g. `icuuc.dll` / `c0000135`) with one-click prompt to retry using `GE-Proton` (no third-party DLL downloads).
+          - **Non-destructive upgrade for existing `1.7` COSMIC installs:** `sudo apt update && sudo apt upgrade` upgrades to `1.7.0-6` without removing your desktop. Optional switch command:
+            ```bash
+            sudo ajaicore-manage-desktop switch-to-cinnamon
+            ```
+
+          ## Combining the Split ISO
+          ### Linux / macOS
+          ```bash
+          cat ajaicore-1.7-cinnamon-amd64.iso.part-* > ajaicore-1.7-cinnamon-amd64.iso
+          sha256sum -c ajaicore-1.7-cinnamon-amd64.iso.sha256
+          ```
+          ### Windows
+          Download all three `.part-*` files and `combine-ajaicore-1.7-cinnamon-iso.cmd` into the same folder, then double-click `combine-ajaicore-1.7-cinnamon-iso.cmd`.
+
+          ## Signed APT Repository
+          ```
+          https://bajai7457-ux.github.io/on-my-own/
+          ```
+
+          ## Known Issues / Not Tested on Real Hardware
+          - Real `RSCode` GUI opening under `GE-Proton` has not yet been confirmed on your laptop.
+          - Real laptop hardware checks (battery 0% report, Wi-Fi, audio, real GPU Vulkan/gaming, Secure Boot) must be verified on physical hardware.
+          - Minor cosmetic note: at 1280x800, the right-edge wallpaper watermark is slightly clipped; the Cinnamon menu avatar uses the default Debian swirl icon.
+          EOF
+
+          if gh release view v1.7-cinnamon -R "$REPO" >/dev/null 2>&1; then
+            gh release edit v1.7-cinnamon -R "$REPO" --notes-file /tmp/cinn-rel/notes.md
+          else
+            gh release create v1.7-cinnamon -R "$REPO" \
+              --title "AjaiCore Linux v1.7 (Cinnamon Edition)" \
+              --notes-file /tmp/cinn-rel/notes.md \
+              --latest=false
+          fi
+
+          gh release upload v1.7-cinnamon -R "$REPO" --clobber \
+            /tmp/cinn-rel/iso/ajaicore-1.7-cinnamon-amd64.iso.part-* \
+            /tmp/cinn-rel/iso/ajaicore-1.7-cinnamon-amd64.iso.sha256 \
+            /tmp/cinn-rel/combine-ajaicore-1.7-cinnamon-iso.cmd \
+            /tmp/cinn-rel/ajaicore-1.7-cinnamon-demo-1080p30.mp4
+          echo "Published v1.7-cinnamon release!"
