@@ -7,6 +7,11 @@ on:
         description: "Workflow run ID containing ajaicore-17-cinnamon-candidate-iso"
         required: true
         default: "52743978661"
+      skip_video:
+        description: "Skip re-recording 1080p30 video"
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -235,10 +240,12 @@ jobs:
           sleep 75
           $CTL dump "$OUT/cinn_inst_01_greeter.ppm"
           $CTL type "user" ret 0.08; sleep 1.5
-          $CTL type "live" ret 0.08; sleep 20
+          $CTL type "live" ret 0.08; sleep 22
           $CTL key alt-f4; sleep 2
-          $CTL key ctrl-alt-t; sleep 3
-          $CTL type 'sudo mount -o ro /dev/vdb /mnt && /mnt/run_offline_install.sh' ret 0.025
+          $CTL key ctrl-alt-t; sleep 5
+          $CTL type 'sudo mkdir -p /mnt && sudo mount -L cuassets /mnt && bash /mnt/run_offline_install.sh' ret 0.04
+          sleep 8
+          $CTL dump "$OUT/cinn_inst_01b_term.ppm"
 
           SEEN=""
           for tick in $(seq 1 1100); do
@@ -258,6 +265,11 @@ jobs:
               $CTL click 1090 560; sleep 2.0; $CTL click 1020 560; sleep 2.0
               sleep 20
               $CTL dump "$OUT/cinn_inst_05_cal_progress.ppm"
+            fi
+            if [ "$tick" -eq 90 ] && ! grep -q "CINNAMON_OFFLINE_INSTALL_START" "$SERIAL_A" 2>/dev/null; then
+              echo "E: run_offline_install.sh did not start within 90s; aborting early."
+              $CTL dump "$OUT/cinn_inst_early_fail.ppm" 2>/dev/null || true
+              break
             fi
             kill -0 "$VM_PID" 2>/dev/null || break
             sleep 1
@@ -289,11 +301,11 @@ jobs:
             sleep 60
             $CTL dump "$OUT/cinn_inst_06_installed_greeter.ppm"
             $CTL type "ajai" ret 0.08; sleep 1.5
-            $CTL type "installpass" ret 0.08; sleep 20
+            $CTL type "installpass" ret 0.08; sleep 22
             $CTL dump "$OUT/cinn_inst_07_installed_desktop.ppm"
             $CTL key alt-f4; sleep 2
-            $CTL key ctrl-alt-t; sleep 3
-            $CTL type 'echo installpass | sudo -S mount -o ro /dev/vdb /mnt && /mnt/verify_installed_uefi.sh' ret 0.025
+            $CTL key ctrl-alt-t; sleep 5
+            $CTL type 'echo installpass | sudo -S mkdir -p /mnt && echo installpass | sudo -S mount -L cuassets /mnt && bash /mnt/verify_installed_uefi.sh' ret 0.04
             for tick in $(seq 1 150); do
               kill -0 "$VM_PID" 2>/dev/null || break
               sleep 1
@@ -324,10 +336,10 @@ jobs:
             for i in $(seq 1 25); do [ -S /tmp/cu/mon.sock ] && [ -S /tmp/cu/qmp.sock ] && break; sleep 1; done
             sleep 60
             $CTL type "ajai" ret 0.08; sleep 1.5
-            $CTL type "installpass" ret 0.08; sleep 20
+            $CTL type "installpass" ret 0.08; sleep 22
             $CTL key alt-f4; sleep 2
-            $CTL key ctrl-alt-t; sleep 3
-            $CTL type 'echo installpass | sudo -S mount -o ro /dev/vdb /mnt && /mnt/test_switch_desktop.sh' ret 0.025
+            $CTL key ctrl-alt-t; sleep 5
+            $CTL type 'echo installpass | sudo -S mkdir -p /mnt && echo installpass | sudo -S mount -L cuassets /mnt && bash /mnt/test_switch_desktop.sh' ret 0.04
             for tick in $(seq 1 600); do
               kill -0 "$VM_PID" 2>/dev/null || break
               sleep 1
@@ -342,6 +354,8 @@ jobs:
           echo "=== SERIAL INSTALL ==="; tail -n 120 "$SERIAL_A" || true
           echo "=== SERIAL INSTALLED UEFI BOOT ==="; cat "$SERIAL_B" || true
           echo "=== SERIAL DESKTOP SWITCH ==="; cat "$SERIAL_C" || true
+          grep -q "READY_REBOOT_UEFI" "$SERIAL_A"
+          grep -q "INSTALLED_VERIFY_DONE" "$SERIAL_B"
 
       - name: Upload offline install & desktop switch proof
         if: always()
@@ -352,6 +366,7 @@ jobs:
           retention-days: 14
 
   record-cinnamon-1080p30:
+    if: ${{ !inputs.skip_video }}
     runs-on: ubuntu-latest
     timeout-minutes: 35
     steps:
