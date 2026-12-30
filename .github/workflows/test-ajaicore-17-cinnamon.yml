@@ -126,11 +126,19 @@ jobs:
           cmd("qmp_capabilities")
           time.sleep(65)
           shot("cinn_01_lightdm_greeter")
-          # Login live user with password "live"
-          type_str("live\n", 0.1)
-          time.sleep(20)
+          # Slick Greeter shows Username box first: live username is "user", password is "live"
+          type_str("user\n", 0.08)
+          time.sleep(1.5)
+          type_str("live\n", 0.08)
+          time.sleep(22)
           shot("cinn_02_desktop_welcome")
-          # Open terminal via Ctrl+Alt+T
+          # Open Cinnamon Super menu to verify Super_L binding
+          key("meta_l", 0.12)
+          time.sleep(2)
+          shot("cinn_03_super_menu")
+          key("esc", 0.1)
+          time.sleep(1)
+          # Open terminal via Ctrl+Alt+T (or Super menu fallback)
           key("ctrl-alt-t", 0.12)
           time.sleep(5)
           type_str("sudo mkdir -p /mnt && sudo mount -L tcinn /mnt && bash /mnt/run_live_check.sh\n", 0.04)
@@ -140,11 +148,8 @@ jobs:
               if "LIVE_CHECK_DONE" in txt:
                   break
               time.sleep(4)
-          time.sleep(10)
-          shot("cinn_03_calamares_and_checks")
-          key("meta_l", 0.12)
-          time.sleep(2)
-          shot("cinn_04_super_menu")
+          time.sleep(12)
+          shot("cinn_04_calamares_and_checks")
           cmd("quit")
           PY
           for p in /tmp/tcinn/shots/*.ppm; do
