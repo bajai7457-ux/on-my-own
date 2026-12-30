@@ -79,7 +79,7 @@ jobs:
               log "CAL_EXITED_AT_$i"
               break
             fi
-            if grep -qE 'Starting job "umount"|Starting ViewStep "finished"|Installation Complete|All done' /tmp/cal_cinn.log 2>/dev/null; then
+            if grep -qE 'completion: succeeded|Starting job "Unmounting file systems|Starting job "umount"|Starting ViewStep "finished"|Installation Complete|All done' /tmp/cal_cinn.log 2>/dev/null; then
               log "CAL_LOG_DONE_AT_$i"
               sleep 15
               break
@@ -92,7 +92,7 @@ jobs:
             tail -n 60 /tmp/cal_cinn.log 2>/dev/null || true
           } >> /dev/ttyS0"
 
-          if grep -qE 'Starting job "umount"|Starting ViewStep "finished"|All done' /tmp/cal_cinn.log 2>/dev/null; then
+          if grep -qE 'completion: succeeded|Starting job "Unmounting file systems|Starting job "umount"|Starting ViewStep "finished"|All done' /tmp/cal_cinn.log 2>/dev/null; then
             log "READY_REBOOT_UEFI"
           fi
           sync
