@@ -255,14 +255,15 @@ jobs:
               $CTL key alt-n; sleep 3; $CTL key alt-n; sleep 3; $CTL key alt-n; sleep 4
               $CTL dump "$OUT/cinn_inst_03_cal_partition.ppm"
               # Select "Erase disk" radio button inside centered 1920x1080 Calamares window
-              $CTL click 655 268; sleep 0.6; $CTL click 703 300; sleep 0.6; $CTL click 900 300; sleep 1.0
+              $CTL click 655 330; sleep 0.6; $CTL click 780 330; sleep 0.8; $CTL click 850 330; sleep 1.0
               $CTL key alt-n; sleep 3
               $CTL type 'ajai'; $CTL key tab; $CTL type 'ajai'; $CTL key tab
               $CTL type 'ajaicore-cinn'; $CTL key tab; $CTL type 'installpass'; $CTL key tab
               $CTL type 'installpass'; sleep 1; $CTL key alt-n; sleep 3
               $CTL dump "$OUT/cinn_inst_04_cal_summary.ppm"
-              $CTL click 1375 900; sleep 2.0; $CTL key alt-i; sleep 1.5
-              $CTL click 1090 560; sleep 2.0; $CTL click 1020 560; sleep 2.0
+              $CTL click 1326 846; sleep 2.0; $CTL key alt-i; sleep 1.5
+              # Confirm "Install now" modal dialog button (centered)
+              $CTL click 1045 585; sleep 1.5; $CTL click 1090 560; sleep 1.5; $CTL key alt-i; sleep 1.5; $CTL key ret; sleep 2.0
               sleep 20
               $CTL dump "$OUT/cinn_inst_05_cal_progress.ppm"
             fi
