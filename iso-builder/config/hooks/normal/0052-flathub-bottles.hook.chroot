@@ -9,6 +9,8 @@ fi
 
 flatpak remote-add --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
 flatpak install --system -y --noninteractive flathub com.usebottles.bottles
+flatpak uninstall --system --unused -y --noninteractive || true
+rm -rf /var/lib/flatpak/repo/tmp/* /var/lib/flatpak/appstream/* 2>/dev/null || true
 
 # Make Flatpak system repo readable by all users and export desktop entries
 chmod -R a+rX /var/lib/flatpak || true

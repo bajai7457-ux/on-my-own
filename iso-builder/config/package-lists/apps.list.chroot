@@ -21,8 +21,7 @@ python3-pip
 python3-venv
 build-essential
 codium
-podman
-podman-compose
+# podman & podman-compose moved to AjaiCore Welcome app to keep offline Bottles comfortably under 4 GiB
 
 # Stage 4d: Gaming & direct .exe -> Proton launcher (umu-launcher runtime deps)
 steam-devices

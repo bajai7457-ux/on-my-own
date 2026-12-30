@@ -84,8 +84,10 @@ jobs:
           sudo readlink iso-builder/chroot/etc/systemd/system/display-manager.service | grep -q "lightdm.service"
 
           echo "=== Verify offline Bottles from official Flathub ==="
+          sudo mount -t proc proc iso-builder/chroot/proc || true
           sudo chroot iso-builder/chroot flatpak list --system --columns=application,version,size
           sudo chroot iso-builder/chroot flatpak list --system --columns=application | grep -q "com.usebottles.bottles"
+          sudo umount iso-builder/chroot/proc || true
 
           echo "=== Verify Aqua dconf, os-release, packages & /oyo-apt ==="
           sudo grep -q "name='WhiteSur-Dark'" iso-builder/chroot/etc/dconf/db/local.d/00-ajaicore-cinnamon

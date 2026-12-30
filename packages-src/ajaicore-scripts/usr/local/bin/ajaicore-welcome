@@ -47,6 +47,7 @@ APP_GROUPS = [
         "Programming Extras",
         [
             ("Rust Toolchain", "rustc + cargo compiler & package manager", "apt", "rustc cargo"),
+            ("Podman & Compose", "Rootless containers & compose CLI", "apt", "podman podman-compose"),
             ("Node.js & npm", "JavaScript runtime and package manager", "apt", "nodejs npm"),
             ("Neovim", "Modern terminal code editor", "apt", "neovim"),
             ("CMake & Ninja", "Cross-platform build tools for C/C++", "apt", "cmake ninja-build"),
