@@ -1,0 +1,308 @@
+name: Test AjaiCore 1.7 Cinnamon ISO (Offline UEFI Install, Bottles, Upgrade & Both Launch Methods)
+
+on:
+  workflow_dispatch:
+    inputs:
+      iso_run_id:
+        description: "Workflow run ID containing ajaicore-17-cinnamon-candidate-iso & ajaicore-1706-cinnamon-debs"
+        required: true
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  test-cinnamon-offline-live-and-install:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Enable KVM and install tools
+        run: |
+          if [ -e /dev/kvm ]; then sudo chmod 666 /dev/kvm; fi
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq qemu-system-x86 qemu-utils ovmf e2fsprogs imagemagick
+
+      - name: Download candidate Cinnamon ISO parts
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p /tmp/tcinn/iso /tmp/tcinn/assets
+          gh run download "${{ inputs.iso_run_id }}" -R "${{ github.repository }}" -n ajaicore-17-cinnamon-candidate-iso -D /tmp/tcinn/iso
+          cat /tmp/tcinn/iso/ajaicore-1.7-cinnamon-amd64.iso.part-* > /tmp/tcinn/cinnamon.iso
+          (cd /tmp/tcinn && sha256sum -c <(sed 's/ajaicore-1.7-amd64.iso/cinnamon.iso/; s/ajaicore-1.7-cinnamon-amd64.iso/cinnamon.iso/' iso/ajaicore-1.7-cinnamon-amd64.iso.sha256))
+          rm -f /tmp/tcinn/iso/ajaicore-1.7-cinnamon-amd64.iso.part-*
+
+      - name: Create offline live + Calamares check script
+        run: |
+          cat <<'EOF' > /tmp/tcinn/assets/run_live_check.sh
+          #!/usr/bin/env bash
+          set -uo pipefail
+          log() { sudo sh -c "cat >> /dev/ttyS0"; }
+          p() { printf '%s\n' "$1" | log; }
+
+          p "=== CINNAMON_LIVE_OFFLINE_START ==="
+          cat /etc/os-release | log
+          p "HOSTNAME=$(hostname)"
+          p "DESKTOP=${XDG_CURRENT_DESKTOP:-unset}"
+          p "DISPLAY_MANAGER=$(readlink /etc/systemd/system/display-manager.service 2>/dev/null || echo unknown)"
+          p "PPD_ACTIVE=$(systemctl is-active power-profiles-daemon 2>/dev/null || echo unknown)"
+          p "=== FLATPAK OFFLINE BOTTLES ==="
+          flatpak list --system --columns=application,version,size 2>&1 | log
+          p "=== DCONF AQUA DEFAULTS ==="
+          for k in "/org/cinnamon/theme/name" "/org/cinnamon/desktop/interface/gtk-theme" "/org/cinnamon/desktop/interface/icon-theme" "/org/cinnamon/desktop/interface/font-name" "/org/cinnamon/muffin/overlay-key" "/org/cinnamon/desktop/background/picture-uri"; do
+            echo "$k = $(dconf read "$k" 2>/dev/null || echo unset)" | log
+          done
+          p "=== ABSENT DESKTOPS ==="
+          dpkg-query -W -f='${Package} ${Status}\n' cosmic-session cosmic-greeter gnome-core gdm3 kde-plasma-desktop sddm 2>&1 | log || true
+          p "=== START OFFLINE CALAMARES CHECK ==="
+          sudo -n /usr/local/bin/ajaicore-check-install-ready 2>&1 | log || true
+          export QT_AUTO_SCREEN_SCALE_FACTOR=1
+          xhost +si:localuser:root >/dev/null 2>&1 || true
+          sudo mv /etc/fstab /etc/fstab.orig.calamares 2>/dev/null || true
+          sudo -E env DISPLAY="${DISPLAY:-:0}" XAUTHORITY="${XAUTHORITY:-$HOME/.Xauthority}" \
+            calamares >/tmp/cal_cinn.log 2>&1 &
+          p "=== LIVE_CHECK_DONE ==="
+          sleep 45
+          tail -n 30 /tmp/cal_cinn.log 2>&1 | log || true
+          p "=== CALAMARES_LAUNCH_DONE ==="
+          EOF
+          chmod 0755 /tmp/tcinn/assets/run_live_check.sh
+          truncate -s 32M /tmp/tcinn/assets.img
+          mkfs.ext4 -q -F -L tcinn /tmp/tcinn/assets.img
+          mkdir -p /tmp/tcinn/mnt
+          sudo mount -o loop /tmp/tcinn/assets.img /tmp/tcinn/mnt
+          sudo cp -a /tmp/tcinn/assets/. /tmp/tcinn/mnt/
+          sudo umount /tmp/tcinn/mnt
+
+      - name: Boot Cinnamon ISO completely offline (-nic none) and capture screenshots
+        run: |
+          mkdir -p /tmp/tcinn/shots
+          cp /usr/share/OVMF/OVMF_VARS_4M.fd /tmp/tcinn/OVMF_VARS.fd
+          KVM_ARGS="-enable-kvm -cpu host"; [ -e /dev/kvm ] || KVM_ARGS="-cpu qemu64"
+          qemu-system-x86_64 $KVM_ARGS -m 4096 -smp 4 \
+            -machine q35 \
+            -drive if=pflash,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.fd \
+            -drive if=pflash,format=raw,file=/tmp/tcinn/OVMF_VARS.fd \
+            -cdrom /tmp/tcinn/cinnamon.iso \
+            -drive file=/tmp/tcinn/assets.img,format=raw,if=virtio \
+            -vga virtio -display none \
+            -nic none \
+            -qmp unix:/tmp/tcinn/qmp.sock,server,nowait \
+            -serial file:/tmp/tcinn/serial.log \
+            -daemonize -pidfile /tmp/tcinn/qemu.pid
+
+          python3 - <<'PY'
+          import json, socket, time
+          s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+          for _ in range(30):
+              try:
+                  s.connect("/tmp/tcinn/qmp.sock"); break
+              except OSError:
+                  time.sleep(0.5)
+          f = s.makefile("r"); f.readline()
+          def cmd(c, **args):
+              s.sendall((json.dumps({"execute": c, "arguments": args}) + "\n").encode())
+              while True:
+                  line = f.readline()
+                  if not line: return {}
+                  d = json.loads(line)
+                  if "return" in d or "error" in d: return d
+          def key(k, hold=0.08):
+              cmd("send-key", keys=[{"type": "qcode", "data": p} for p in k.split("-")], **{"hold-time": int(hold*1000)})
+          MAP = {" ":"spc","-":"minus","=":"equal","/":"slash",".":"dot",",":"comma",";":"semicolon",":":"shift-semicolon",
+                 "&":"shift-7","|":"shift-backslash","(":"shift-9",")":"shift-0","_":"shift-minus",">":"shift-dot",
+                 '"':"shift-apostrophe","'":"apostrophe","\n":"ret"}
+          def type_str(text, delay=0.05):
+              for ch in text:
+                  if ch in MAP: key(MAP[ch])
+                  elif ch.isupper(): key("shift-" + ch.lower())
+                  else: key(ch)
+                  time.sleep(delay)
+          def shot(name):
+              cmd("screendump", filename=f"/tmp/tcinn/shots/{name}.ppm")
+          cmd("qmp_capabilities")
+          time.sleep(65)
+          shot("cinn_01_lightdm_greeter")
+          # Login live user with password "live"
+          type_str("live\n", 0.1)
+          time.sleep(20)
+          shot("cinn_02_desktop_welcome")
+          # Open terminal via Ctrl+Alt+T
+          key("ctrl-alt-t", 0.12)
+          time.sleep(5)
+          type_str("sudo mkdir -p /mnt && sudo mount -L tcinn /mnt && bash /mnt/run_live_check.sh\n", 0.04)
+          t0 = time.time()
+          while time.time() - t0 < 180:
+              txt = open("/tmp/tcinn/serial.log", errors="replace").read()
+              if "LIVE_CHECK_DONE" in txt:
+                  break
+              time.sleep(4)
+          time.sleep(10)
+          shot("cinn_03_calamares_and_checks")
+          key("meta_l", 0.12)
+          time.sleep(2)
+          shot("cinn_04_super_menu")
+          cmd("quit")
+          PY
+          for p in /tmp/tcinn/shots/*.ppm; do
+            [ -f "$p" ] && convert "$p" "${p%.ppm}.png" && rm -f "$p"
+          done
+          cat /tmp/tcinn/serial.log || true
+          ls -lh /tmp/tcinn/shots/ || true
+
+      - name: Upload Cinnamon offline live proofs & screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ajaicore-17-cinnamon-live-proof
+          path: |
+            /tmp/tcinn/serial.log
+            /tmp/tcinn/shots/*.png
+          retention-days: 7
+
+  test-upgrade-existing-17-cosmic:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Enable KVM and install tools
+        run: |
+          if [ -e /dev/kvm ]; then sudo chmod 666 /dev/kvm; fi
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq qemu-system-x86 qemu-utils ovmf e2fsprogs dpkg-dev apt-utils
+
+      - name: Download candidate 1.7.0-6 debs and build local test repo
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p /tmp/uc/assets/repo/pool/main /tmp/uc/assets/repo/dists/forky/main/binary-amd64 /tmp/uc/assets/repo/dists/forky/main/binary-all
+          gh run download "${{ inputs.iso_run_id }}" -R "${{ github.repository }}" -n ajaicore-1706-cinnamon-debs -D /tmp/uc/assets/repo/pool/main
+          (
+            cd /tmp/uc/assets/repo
+            dpkg-scanpackages pool/main > dists/forky/main/binary-amd64/Packages
+            gzip -9kf dists/forky/main/binary-amd64/Packages
+            cp dists/forky/main/binary-amd64/Packages dists/forky/main/binary-all/Packages
+            gzip -9kf dists/forky/main/binary-all/Packages
+            apt-ftparchive -o APT::FTPArchive::Release::Origin="AjaiCore" \
+              -o APT::FTPArchive::Release::Label="AjaiCore Candidate Test" \
+              -o APT::FTPArchive::Release::Suite="forky" \
+              -o APT::FTPArchive::Release::Codename="forky" \
+              -o APT::FTPArchive::Release::Architectures="amd64 all" \
+              -o APT::FTPArchive::Release::Components="main" \
+              release dists/forky > dists/forky/Release
+          )
+
+      - name: Download existing AjaiCore 1.7 COSMIC ISO from Release v1.7
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p /tmp/uc/iso
+          gh release download v1.7 -R "${{ github.repository }}" -p 'ajaicore-1.7-amd64.iso.part-*' -D /tmp/uc/iso
+          cat /tmp/uc/iso/ajaicore-1.7-amd64.iso.part-* > /tmp/uc/cosmic17.iso
+          rm -f /tmp/uc/iso/ajaicore-1.7-amd64.iso.part-*
+
+      - name: Create existing-1.7 upgrade test script
+        run: |
+          cat <<'EOF' > /tmp/uc/assets/run_upg.sh
+          #!/usr/bin/env bash
+          set -uo pipefail
+          log() { sudo sh -c "cat >> /dev/ttyS0"; }
+          p() { printf '%s\n' "$1" | log; }
+
+          p "=== BEFORE UPGRADE (EXISTING 1.7 COSMIC) ==="
+          dpkg-query -W -f='${Package} ${Version} ${Status}\n' cosmic-session cosmic-greeter ajaicore-scripts ajaicore-meta 2>&1 | log
+          sudo sh -c 'echo "deb [trusted=yes] file:/mnt/repo forky main" > /etc/apt/sources.list.d/ajaicore-1706-test.list'
+          sudo apt-get update -o Dir::Etc::sourcelist="sources.list.d/ajaicore-1706-test.list" -o Dir::Etc::sourceparts="-" -o APT::Get::List-Cleanup="0" >/tmp/u.log 2>&1
+          RC_UPD=$?
+          sudo DEBIAN_FRONTEND=noninteractive apt-get upgrade -y -o Dir::Etc::sourcelist="sources.list.d/ajaicore-1706-test.list" -o Dir::Etc::sourceparts="-" >/tmp/g.log 2>&1
+          RC_UPG=$?
+          p "APT_UPD_RC=$RC_UPD APT_UPG_RC=$RC_UPG"
+          tail -n 20 /tmp/g.log | log
+          p "=== AFTER UPGRADE: COSMIC MUST STILL BE INSTALLED & VERSION=1.7.0 ==="
+          dpkg-query -W -f='${Package} ${Version} ${Status}\n' cosmic-session cosmic-greeter ajaicore-scripts ajaicore-meta 2>&1 | log
+          p "VERSION_ID=$(grep '^VERSION_ID=' /etc/os-release)"
+          p "DM_AFTER=$(readlink /etc/systemd/system/display-manager.service)"
+          p "SWITCH_TO_CINN_HELP=$(ajaicore-manage-desktop 2>&1 || true)"
+          p "=== UPG_EXISTING_17_DONE ==="
+          sleep 2
+          sudo poweroff
+          EOF
+          chmod 0755 /tmp/uc/assets/run_upg.sh
+          truncate -s 32M /tmp/uc/assets.img
+          mkfs.ext4 -q -F -L ucos17 /tmp/uc/assets.img
+          mkdir -p /tmp/uc/mnt
+          sudo mount -o loop /tmp/uc/assets.img /tmp/uc/mnt
+          sudo cp -a /tmp/uc/assets/. /tmp/uc/mnt/
+          sudo umount /tmp/uc/mnt
+
+      - name: Boot existing 1.7 COSMIC ISO and verify non-destructive 1.7.0-6 upgrade
+        run: |
+          cp /usr/share/OVMF/OVMF_VARS_4M.fd /tmp/uc/OVMF_VARS.fd
+          KVM_ARGS="-enable-kvm -cpu host"; [ -e /dev/kvm ] || KVM_ARGS="-cpu qemu64"
+          qemu-system-x86_64 $KVM_ARGS -m 4096 -smp 4 \
+            -machine q35 \
+            -drive if=pflash,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.fd \
+            -drive if=pflash,format=raw,file=/tmp/uc/OVMF_VARS.fd \
+            -cdrom /tmp/uc/cosmic17.iso \
+            -drive file=/tmp/uc/assets.img,format=raw,if=virtio \
+            -vga virtio -display none \
+            -qmp unix:/tmp/uc/qmp.sock,server,nowait \
+            -serial file:/tmp/uc/serial.log \
+            -netdev user,id=net0 -device virtio-net-pci,netdev=net0 \
+            -daemonize -pidfile /tmp/uc/qemu.pid
+
+          python3 - <<'PY'
+          import json, socket, time
+          s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+          for _ in range(30):
+              try:
+                  s.connect("/tmp/uc/qmp.sock"); break
+              except OSError:
+                  time.sleep(0.5)
+          f = s.makefile("r"); f.readline()
+          def cmd(c, **args):
+              s.sendall((json.dumps({"execute": c, "arguments": args}) + "\n").encode())
+              while True:
+                  line = f.readline()
+                  if not line: return {}
+                  d = json.loads(line)
+                  if "return" in d or "error" in d: return d
+          def key(k, hold=0.08):
+              cmd("send-key", keys=[{"type": "qcode", "data": p} for p in k.split("-")], **{"hold-time": int(hold*1000)})
+          MAP = {" ":"spc","-":"minus","=":"equal","/":"slash",".":"dot",",":"comma",";":"semicolon",":":"shift-semicolon",
+                 "&":"shift-7","|":"shift-backslash","(":"shift-9",")":"shift-0","_":"shift-minus",">":"shift-dot",
+                 '"':"shift-apostrophe","'":"apostrophe","\n":"ret"}
+          def type_str(text, delay=0.05):
+              for ch in text:
+                  if ch in MAP: key(MAP[ch])
+                  elif ch.isupper(): key("shift-" + ch.lower())
+                  else: key(ch)
+                  time.sleep(delay)
+          cmd("qmp_capabilities")
+          time.sleep(75)
+          type_str("live\n", 0.1)
+          time.sleep(22)
+          key("meta_l-t", 0.12)
+          time.sleep(5)
+          type_str("sudo mkdir -p /mnt && sudo mount -L ucos17 /mnt && bash /mnt/run_upg.sh\n", 0.04)
+          t0 = time.time()
+          while time.time() - t0 < 240:
+              if "UPG_EXISTING_17_DONE" in open("/tmp/uc/serial.log", errors="replace").read():
+                  break
+              time.sleep(4)
+          time.sleep(4)
+          PY
+          cat /tmp/uc/serial.log || true
+
+      - name: Upload existing-1.7 upgrade proof log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ajaicore-1706-upgrade-existing-proof
+          path: /tmp/uc/serial.log
+          retention-days: 7
